@@ -3659,9 +3659,16 @@ function buildChatPayload(conversation, text, attachments = [], extra = {}) {
   const project = projectForConversation(conversation);
   const model = state.models[state.modelIndex] || state.models[0] || {};
   const projectPath = String(project?.path || conversation?.projectPath || conversation?.cwd || "");
+  const pathRefs = (attachments || [])
+    .filter((a) => a && (a.kind === "folder" || a.kind === "file") && (a.path || a.name))
+    .map((a) => {
+      const p = String(a.path || a.name).trim();
+      return /\s/.test(p) ? `@"${p}"` : `@${p}`;
+    });
+  const finalText = pathRefs.length ? `${pathRefs.join(" ")}\n${text}` : text;
   const payload = {
-    message: text,
-    prompt: text,
+    message: finalText,
+    prompt: finalText,
     projectPath,
     cwd: String(conversation?.cwd || projectPath),
     model: chatModelRef(),
@@ -4522,16 +4529,46 @@ function renderAttachments() {
   if (!strip) return;
   strip.hidden = state.attachments.length === 0;
   strip.innerHTML = "";
+  const folderSvg = `<svg class="icon" style="width:14px;height:14px;flex-shrink:0;color:var(--muted)" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+  const fileSvg = `<svg class="icon" style="width:14px;height:14px;flex-shrink:0;color:var(--muted)" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`;
   state.attachments.forEach((attachment) => {
     const chip = document.createElement("div");
     chip.className = "attachment-chip";
-    chip.innerHTML = `<img src="${escapeAttr(attachment.url)}" alt="" /><span class="attachment-name">${escapeHtml(attachment.name)}</span><button class="attachment-remove" type="button" data-tt-key="remove" aria-label="remove">×</button>`;
+    if (attachment.path) chip.title = attachment.path;
+    const lead = attachment.kind === "folder"
+      ? folderSvg
+      : attachment.kind === "file"
+        ? fileSvg
+        : `<img src="${escapeAttr(attachment.url)}" alt="" />`;
+    chip.innerHTML = `${lead}<span class="attachment-name">${escapeHtml(attachment.name)}</span><button class="attachment-remove" type="button" data-tt-key="remove" aria-label="remove">×</button>`;
     chip.querySelector("button").onclick = () => {
       state.attachments = state.attachments.filter((item) => item.id !== attachment.id);
       renderAttachments();
     };
     strip.appendChild(chip);
   });
+}
+
+function addPathAttachments(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  let added = false;
+  for (const item of list) {
+    const rawPath = String(item?.path || item?.name || "").trim();
+    if (!rawPath) continue;
+    const baseName = String(item?.name || rawPath.split(/[\\/]/).filter(Boolean).pop() || rawPath).trim();
+    const kind = item?.kind === "folder" ? "folder" : "file";
+    if (state.attachments.some((a) => (a.kind === "folder" || a.kind === "file") && a.path === rawPath)) {
+      continue;
+    }
+    state.attachments.push({
+      id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind,
+      name: baseName,
+      path: rawPath
+    });
+    added = true;
+  }
+  if (added) renderAttachments();
 }
 
 function addImageFiles(files) {
@@ -4975,17 +5012,7 @@ function bindEvents() {
     const others = selected.filter((f) => !f.type || !f.type.startsWith("image/"));
     if (imgs.length) addImageFiles(imgs);
     if (others.length) {
-      const composer = $("composerInput");
-      if (composer) {
-        const prefix = others.map((f) => {
-          const p = f.path || f.name;
-          return /\s/.test(p) ? `@"${p}"` : `@${p}`;
-        }).join(" ");
-        const cur = composer.value;
-        composer.value = cur ? `${cur}${cur.endsWith(" ") || cur.endsWith("\n") ? "" : " "}${prefix} ` : `${prefix} `;
-        composer.dispatchEvent(new Event("input"));
-        composer.focus();
-      }
+      addPathAttachments(others.map((f) => ({ kind: "file", name: f.name, path: f.path || f.name })));
     }
     event.target.value = "";
   };
@@ -5070,29 +5097,29 @@ function bindEvents() {
       else handleSend();
     }
   });
-  composer.addEventListener("paste", (event) => {
-    const files = Array.from(event.clipboardData?.items || [])
+  const handleImagePaste = (event) => {
+    const fromItems = Array.from(event.clipboardData?.items || [])
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter(Boolean);
+    const fromFiles = Array.from(event.clipboardData?.files || [])
+      .filter((file) => file.type?.startsWith("image/"));
+    const files = fromItems.length ? fromItems : fromFiles;
     if (files.length) {
       event.preventDefault();
       addImageFiles(files);
     }
+  };
+  composer.addEventListener("paste", handleImagePaste);
+  document.addEventListener("paste", (event) => {
+    if (event.target === composer) return;
+    if (event.target?.closest("input, textarea, [contenteditable]")) return;
+    handleImagePaste(event);
   });
   const dropTargets = [composer, composer.closest(".composer-card"), $("chatMain") || document.querySelector(".main")].filter(Boolean);
   const setDropActive = (active) => {
     const card = composer.closest(".composer-card");
     if (card) card.classList.toggle("drop-active", active);
-  };
-  const insertDroppedPaths = (paths) => {
-    const cleaned = paths.map((p) => String(p || "").trim()).filter(Boolean);
-    if (!cleaned.length) return;
-    const prefix = cleaned.map((p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`)).join(" ");
-    const cur = composer.value;
-    composer.value = cur ? `${cur}${cur.endsWith(" ") || cur.endsWith("\n") ? "" : " "}${prefix} ` : `${prefix} `;
-    composer.dispatchEvent(new Event("input"));
-    composer.focus();
   };
   const handleFileOrFolderDrop = (event) => {
     event.preventDefault();
@@ -5102,7 +5129,7 @@ function bindEvents() {
     const dt = event.dataTransfer;
     if (!dt) return;
 
-    // 1) Dragging a project from the sidebar into the conversation binds it and inserts path
+    // 1) Dragging a project from the sidebar into the conversation binds it and adds folder chip
     const draggedProjId = dt.getData("text/x-pi-project") || dt.getData("application/x-pi-project");
     if (draggedProjId) {
       const proj = state.projects.find((p) => p.id === draggedProjId);
@@ -5112,13 +5139,13 @@ function bindEvents() {
         conv.cwd = proj.path;
         renderTopbar();
         renderSidebar();
-        insertDroppedPaths([proj.path]);
+        addPathAttachments([{ kind: "folder", name: proj.name, path: proj.path }]);
         return;
       }
     }
 
     const imageFiles = [];
-    const droppedPaths = [];
+    const pathEntries = [];
     const items = Array.from(dt.items || []);
     if (items.length) {
       for (const item of items) {
@@ -5127,30 +5154,30 @@ function bindEvents() {
         const file = item.getAsFile();
         if (entry && entry.isDirectory) {
           const dirPath = (file && file.path) || entry.fullPath?.replace(/^\//, "") || entry.name;
-          if (dirPath) droppedPaths.push(dirPath);
+          if (dirPath) pathEntries.push({ kind: "folder", name: entry.name || dirPath, path: dirPath });
           continue;
         }
         if (file && file.type && file.type.startsWith("image/")) {
           imageFiles.push(file);
         } else if (file) {
-          droppedPaths.push(file.path || file.name);
+          pathEntries.push({ kind: "file", name: file.name, path: file.path || file.name });
         }
       }
     } else {
       for (const file of Array.from(dt.files || [])) {
         if (file.type && file.type.startsWith("image/")) imageFiles.push(file);
-        else droppedPaths.push(file.path || file.name);
+        else pathEntries.push({ kind: "file", name: file.name, path: file.path || file.name });
       }
     }
 
-    // Fallback: plain text path dragged from explorer/other apps
-    if (!imageFiles.length && !droppedPaths.length) {
+    if (!imageFiles.length && !pathEntries.length) {
       const plain = (dt.getData("text/plain") || "").trim();
-      if (plain) droppedPaths.push(plain);
+      if (plain) pathEntries.push({ kind: "folder", name: plain.split(/[\\/]/).filter(Boolean).pop() || plain, path: plain });
     }
 
     if (imageFiles.length) addImageFiles(imageFiles);
-    if (droppedPaths.length) insertDroppedPaths(droppedPaths);
+    if (pathEntries.length) addPathAttachments(pathEntries);
+    composer.focus();
   };
   for (const el of dropTargets) {
     el.addEventListener("dragover", (event) => {
