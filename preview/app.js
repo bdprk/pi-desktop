@@ -4925,8 +4925,8 @@ function bindEvents() {
 
   $("btnAddAttach").onclick = (event) => {
     event.stopPropagation();
-    closePopovers("addPopover");
-    $("addPopover").hidden = !$("addPopover").hidden;
+    closePopovers();
+    $("imageFileInput")?.click();
   };
   $("btnAuthMode").onclick = (event) => {
     event.stopPropagation();
@@ -4970,7 +4970,23 @@ function bindEvents() {
     else handleSend();
   };
   $("imageFileInput").onchange = (event) => {
-    addImageFiles(event.target.files);
+    const selected = Array.from(event.target.files || []);
+    const imgs = selected.filter((f) => f.type && f.type.startsWith("image/"));
+    const others = selected.filter((f) => !f.type || !f.type.startsWith("image/"));
+    if (imgs.length) addImageFiles(imgs);
+    if (others.length) {
+      const composer = $("composerInput");
+      if (composer) {
+        const prefix = others.map((f) => {
+          const p = f.path || f.name;
+          return /\s/.test(p) ? `@"${p}"` : `@${p}`;
+        }).join(" ");
+        const cur = composer.value;
+        composer.value = cur ? `${cur}${cur.endsWith(" ") || cur.endsWith("\n") ? "" : " "}${prefix} ` : `${prefix} `;
+        composer.dispatchEvent(new Event("input"));
+        composer.focus();
+      }
+    }
     event.target.value = "";
   };
 
