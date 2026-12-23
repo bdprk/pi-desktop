@@ -1469,37 +1469,90 @@ function renderTopbar() {
 /* Rendering: messages                                                        */
 /* -------------------------------------------------------------------------- */
 
+function renderInlineMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+
+function parseTableCells(line) {
+  return line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+}
+
+function isTableSeparator(line) {
+  const cleaned = line.replace(/^\|/, "").replace(/\|$/, "").trim();
+  if (!cleaned) return false;
+  return cleaned.split("|").every((cell) => /^:?-{2,}:?$/.test(cell.trim()));
+}
+
 function renderMarkdown(markdown) {
-  const source = String(markdown ?? "");
-  const blocks = source.split(/```(\w*)\n([\s\S]*?)```/g);
+  const source = String(markdown ?? "").replace(/\r\n/g, "\n");
+  const blocks = source.split(/```([^\n`]*)\n([\s\S]*?)```/g);
   let html = "";
   for (let i = 0; i < blocks.length; i += 3) {
     const text = blocks[i] || "";
     const lines = text.split("\n");
-    let inList = false;
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
+    let listTag = "";
+    const closeList = () => {
+      if (listTag) { html += `</${listTag}>`; listTag = ""; }
+    };
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx].trim();
       if (!line) {
-        if (inList) { html += "</ul>"; inList = false; }
+        closeList();
         continue;
       }
-      const inline = escapeHtml(line)
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/`([^`]+)`/g, "<code>$1</code>");
-      if (line.startsWith("### ")) {
-        if (inList) { html += "</ul>"; inList = false; }
-        html += `<h3>${inline.slice(4)}</h3>`;
-      } else if (line.startsWith("- ")) {
-        if (!inList) { html += "<ul>"; inList = true; }
-        html += `<li>${inline.slice(2)}</li>`;
-      } else {
-        if (inList) { html += "</ul>"; inList = false; }
-        html += `<p>${inline}</p>`;
+      // GFM Table
+      if (line.includes("|") && idx + 1 < lines.length && isTableSeparator(lines[idx + 1].trim())) {
+        closeList();
+        const headers = parseTableCells(line);
+        idx += 2;
+        const rows = [];
+        while (idx < lines.length && lines[idx].trim().includes("|") && lines[idx].trim() !== "") {
+          rows.push(parseTableCells(lines[idx].trim()));
+          idx++;
+        }
+        idx--;
+        html += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${headers.map((_, ci) => `<td>${renderInlineMarkdown(r[ci] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+        continue;
       }
+      if (/^---+$/.test(line) || /^\*\*\*+$/.test(line)) {
+        closeList();
+        html += "<hr class=\"md-hr\" />";
+        continue;
+      }
+      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        closeList();
+        const lvl = hMatch[1].length;
+        html += `<h${lvl} class="md-h${lvl}">${renderInlineMarkdown(hMatch[2])}</h${lvl}>`;
+        continue;
+      }
+      if (line.startsWith("> ")) {
+        closeList();
+        html += `<blockquote class="md-quote">${renderInlineMarkdown(line.slice(2))}</blockquote>`;
+        continue;
+      }
+      const ulMatch = line.match(/^[-*]\s+(.+)$/);
+      if (ulMatch) {
+        if (listTag !== "ul") { closeList(); html += "<ul>"; listTag = "ul"; }
+        html += `<li>${renderInlineMarkdown(ulMatch[1])}</li>`;
+        continue;
+      }
+      const olMatch = line.match(/^\d+\.\s+(.+)$/);
+      if (olMatch) {
+        if (listTag !== "ol") { closeList(); html += "<ol>"; listTag = "ol"; }
+        html += `<li>${renderInlineMarkdown(olMatch[1])}</li>`;
+        continue;
+      }
+      closeList();
+      html += `<p>${renderInlineMarkdown(line)}</p>`;
     }
-    if (inList) html += "</ul>";
+    closeList();
     if (i + 2 < blocks.length) {
-      const lang = escapeHtml(blocks[i + 1] || "code");
+      const lang = escapeHtml((blocks[i + 1] || "code").trim() || "code");
       const code = escapeHtml(blocks[i + 2].replace(/\s+$/, ""));
       html += `
         <div class="code-box">

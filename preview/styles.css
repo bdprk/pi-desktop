@@ -2309,3 +2309,67 @@ body:has(#authPopover:not([hidden]), #skillsPopover:not([hidden]), #modelPopover
 .composer-toolbar .toolbar-group:last-child {
   gap: 6px;
 }
+
+/* Polished Markdown tables, headings, quotes, and lists */
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 12px 0;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.md-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--sunken);
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.md-table td {
+  padding: 9px 12px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--hairline);
+  vertical-align: top;
+}
+.md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.md-h1 { font-size: 20px; font-weight: 700; margin: 16px 0 8px; color: var(--ink); }
+.md-h2 { font-size: 17px; font-weight: 600; margin: 14px 0 6px; color: var(--ink); }
+.md-h3 { font-size: 15px; font-weight: 600; margin: 12px 0 6px; color: var(--ink); }
+.md-h4 { font-size: 14px; font-weight: 600; margin: 10px 0 4px; color: var(--ink); }
+.md-quote {
+  margin: 10px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--hairline-strong);
+  color: var(--muted);
+  background: transparent;
+}
+.md-hr {
+  border: none;
+  border-top: 1px solid var(--hairline);
+  margin: 14px 0;
+}
+.msg-text ol {
+  padding-left: 20px;
+  margin: 8px 0;
+}
+.msg-text li {
+  margin: 4px 0;
+  line-height: 1.65;
+}
+.msg-text a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.msg-text a:hover {
+  text-decoration: underline;
+}
