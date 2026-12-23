@@ -1,0 +1,16 @@
+/pi-desktop.exe
+*.exe
+
+.memlog/
+tmpcheck/
+agent-failure-log/
+
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+*.iml
+
+*.test
+*.out
+*.log

@@ -1,0 +1,5078 @@
+﻿import { initialState } from "./state.js";
+
+const $ = (id) => document.getElementById(id);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const state = structuredClone(initialState);
+const LOCAL_HEATMAP = structuredClone(initialState.heatmapData || []);
+const LS_KEY = ["pi", "desktop", "preview", "settings"].join("-") + "-v2";
+
+/* -------------------------------------------------------------------------- */
+/* i18n                                                                       */
+/* -------------------------------------------------------------------------- */
+
+const STRINGS = {
+  appTitle: ["Pi Desktop — Preview", "Pi Desktop — Preview"],
+  newChat: ["新建对话", "New Chat"],
+  pinned: ["置顶", "Pinned"],
+  projects: ["项目", "Projects"],
+  recent: ["最近", "Recent"],
+  settings: ["设置", "Settings"],
+  filesDiff: ["文件 / Diff", "Files / Diff"],
+  settingsTitle: ["设置", "Settings"],
+  placeholder: ["输入消息，/ 调出斜杠命令；运行中发送自动排队…", "Message pi — type / for commands; messages sent while running are queued…"],
+  tabModels: ["模型管理", "Models"],
+  tabExtensions: ["扩展与 MCP", "Extensions & MCP"],
+  tabAdvanced: ["高级选项", "Advanced"],
+  tabUsage: ["用量热力图", "Usage Heatmap"],
+  tabArchived: ["已归档会话", "Archived"],
+  tabShortcuts: ["快捷键", "Shortcuts"],
+  tabAppearance: ["外观与语言", "Appearance & Language"],
+  tabUpdates: ["版本与更新", "Updates"],
+  changedFiles: ["工作区改动文件", "Changed files"],
+  cacheHit: ["缓存命中", "Cache hit"],
+  backendConnected: ["已连接 Go 后端 API", "Connected to Go backend API"],
+  localMode: ["本地预览模式 · 已回退 state.js", "Local preview mode · using state.js"],
+  apiBadge: ["API", "API"],
+  localBadge: ["LOCAL", "LOCAL"],
+  searchPlaceholder: ["搜索对话、项目与 memlog…", "Search conversations, projects and memlog…"],
+  searchConversations: ["对话", "Conversations"],
+  searchProjects: ["项目", "Projects"],
+  searchMemlog: ["memlog 记忆", "Memlog memory"],
+  searchHint: ["输入关键词搜索对话、项目与 memlog 记忆", "Search conversations, projects and memlog memory"],
+  searchNoResults: ["没有找到匹配结果", "No matching results"],
+  searchNavigate: ["↑↓ 选择 · Enter 打开 · Esc 关闭", "↑↓ navigate · Enter open · Esc close"],
+  review: ["Review", "Review"],
+  filesChanged: ["{count} files changed", "{count} files changed"],
+  copyReply: ["复制回答", "Copy reply"],
+  quoteReply: ["引用回答", "Quote reply"],
+  forkReply: ["Fork 回答", "Fork answer"],
+  copy: ["复制", "Copy"],
+  quote: ["引用", "Quote"],
+  fork: ["Fork", "Fork"],
+  copyCode: ["复制代码", "Copy code"],
+  thought: ["思考过程", "Thought process"],
+  toolCalls: ["工具调用", "Tool calls"],
+  toolOutput: ["输出", "Output"],
+  running: ["运行中…", "Running…"],
+  seconds: ["共执行 {seconds} 秒", "Ran for {seconds}s"],
+  emptyConversation: ["新建对话已就绪，输入内容开始与 pi 协作。", "New conversation ready. Send a message to start working with pi."],
+  noProject: ["未绑定项目", "No project"],
+  task: ["任务", "Task"],
+  queueBadge: ["排队 #{number}", "Queued #{number}"],
+  queueSteer: ["立即发送", "Steer"],
+  queueEdit: ["拉回编辑", "Edit"],
+  queueUp: ["上移", "Move up"],
+  queueDown: ["下移", "Move down"],
+  queueDelete: ["删除", "Delete"],
+  queued: ["已加入排队队列", "Added to queue"],
+  steered: ["已插队发送", "Message steered"],
+  stopped: ["已停止生成", "Generation stopped"],
+  interrupted: ["已中断上一轮生成。", "Previous generation was interrupted."],
+  copied: ["已复制到剪贴板", "Copied to clipboard"],
+  quoted: ["已引用到输入框", "Quoted into composer"],
+  forked: ["已创建 Fork 会话", "Forked into a new conversation"],
+  archivedToast: ["会话已归档", "Conversation archived"],
+  restoredToast: ["会话已恢复", "Conversation restored"],
+  deletedToast: ["会话已删除", "Conversation deleted"],
+  renamePrompt: ["重命名对话", "Rename conversation"],
+  rename: ["重命名", "Rename"],
+  pin: ["置顶", "Pin"],
+  unpin: ["取消置顶", "Unpin"],
+  markRead: ["标记已读", "Mark as read"],
+  markUnread: ["标记未读", "Mark as unread"],
+  archive: ["归档", "Archive"],
+  delete: ["删除", "Delete"],
+  restore: ["恢复", "Restore"],
+  closeDialog: ["关闭", "Close"],
+  cancel: ["取消", "Cancel"],
+  confirm: ["确认", "Confirm"],
+  save: ["保存", "Save"],
+  add: ["添加", "Add"],
+  close: ["关闭", "Close"],
+  remove: ["移除", "Remove"],
+  testConnection: ["测试连接", "Test connection"],
+  testing: ["测试中…", "Testing…"],
+  testOk: ["连接正常", "Connected"],
+  testFail: ["连接失败", "Connection failed"],
+  addMcp: ["添加 MCP Server", "Add MCP server"],
+  serverId: ["服务器 ID", "Server ID"],
+  displayName: ["显示名称", "Display name"],
+  transport: ["传输方式", "Transport"],
+  command: ["命令", "Command"],
+  args: ["参数", "Arguments"],
+  env: ["环境变量", "Environment"],
+  addExtension: ["添加扩展", "Add extension"],
+  addSkill: ["添加技能", "Add skill"],
+  filePath: ["文件路径", "File path"],
+  directoryPath: ["目录路径", "Directory path"],
+  browse: ["浏览…", "Browse…"],
+  pathSelected: ["已选择路径", "Path selected"],
+  displayNamePlaceholder: ["例如：memlog", "e.g. memlog"],
+  argsPlaceholder: ["--flag value", "--flag value"],
+  envPlaceholder: ["KEY=VALUE，用逗号分隔", "KEY=VALUE, comma separated"],
+  mcpTools: ["{count} tools · {transport} · exposure: {exposure}", "{count} tools · {transport} · exposure: {exposure}"],
+  addModel: ["添加模型", "Add model"],
+  provider: ["Provider", "Provider"],
+  modelId: ["模型 ID", "Model ID"],
+  baseUrl: ["Base URL", "Base URL"],
+  apiKey: ["API Key", "API Key"],
+  apiType: ["API 类型", "API type"],
+  nativeThinking: ["原生思考", "Native thinking"],
+  nativeThinkingHint: ["模型自身支持 reasoning / thinking 参数", "The model natively supports reasoning / thinking"],
+  savedModels: ["已保存模型（{count}）", "Saved models ({count})"],
+  noModels: ["暂无模型，请添加一个模型", "No models yet — add one above"],
+  deleteModelConfirm: ["删除模型「{name}」？", "Delete model “{name}”?"],
+  modelSaved: ["模型已保存", "Model saved"],
+  modelDeleted: ["模型已删除", "Model deleted"],
+  extensionsTab: ["扩展 ({count})", "Extensions ({count})"],
+  skillsTab: ["技能 ({count})", "Skills ({count})"],
+  mcpTab: ["MCP ({count})", "MCP ({count})"],
+  noExtensions: ["暂无扩展", "No extensions"],
+  noSkills: ["暂无技能", "No skills"],
+  noMcp: ["暂无 MCP Server", "No MCP servers"],
+  extensionPath: ["扩展文件路径", "Extension file path"],
+  skillPath: ["技能目录路径", "Skill directory path"],
+  chooseFile: ["选择文件", "Choose file"],
+  chooseDirectory: ["选择目录", "Choose directory"],
+  toolPreset: ["内置工具预设", "Built-in tool preset"],
+  toolPresetDesc: ["控制 pi 默认暴露给模型的内置工具集合", "Controls the built-in tools exposed to the model"],
+  toolPresetNone: ["关闭（无工具，仅对话）", "Off (chat only)"],
+  toolPresetDefault: ["默认（4 项内置工具）", "Default (4 built-in tools)"],
+  toolPresetFull: ["完整（全部工具）", "Full (all tools)"],
+  codemode: ["Code Mode", "Code Mode"],
+  codemodeDesc: ["开启 pi 原生 codemode 工具按需调用 MCP", "Enable pi codemode to call MCP tools on demand"],
+  mcpExposure: ["MCP 统一暴露方式", "MCP exposure"],
+  mcpExposureDesc: ["所有 MCP Server 默认采用的上下文暴露策略", "Default context exposure strategy for all MCP servers"],
+  memlog: ["memlog 长期记忆", "memlog long-term memory"],
+  memlogDesc: ["接入 L2 原始日志与中文分词检索引擎", "Use L2 raw logs and the CJK-aware retrieval engine"],
+  memlogDataDir: ["memlog 数据目录", "memlog data directory"],
+  memlogDataDirDesc: ["用于原始日志索引与睡眠巩固的数据目录", "Data directory for raw log indexing and sleep consolidation"],
+  privacyRedact: ["本地隐私脱敏", "Local privacy redaction"],
+  privacyRedactDesc: ["默认开启；在本地发送上下文前脱敏敏感字段", "On by default; redacts sensitive fields before context leaves the app"],
+  defaultOptimal: ["默认最优配置", "Default optimal configuration"],
+  tokenActivity: ["Token 活动", "Token activity"],
+  rangeTotal: ["所选范围总计：{value}", "Total for range: {value}"],
+  days7: ["7 天", "7 days"],
+  days30: ["30 天", "30 days"],
+  days90: ["90 天", "90 days"],
+  rangeAll: ["总共", "All"],
+  heatmapHint: ["悬停任意圆点查看具体日期、Token 用量与缓存命中率", "Hover any dot for date, token usage and cache hit rate"],
+  heatmapLoading: ["正在加载热力图…", "Loading heatmap…"],
+  archivedTitle: ["已归档会话（保留原始 .jsonl 文件）", "Archived conversations (original .jsonl retained)"],
+  noArchived: ["暂无已归档会话", "No archived conversations"],
+  shortcutsTitle: ["快捷键（点击右侧按键重新录制）", "Shortcuts (click a key to record)"],
+  shortcutsHint: ["Esc 取消 · Backspace 清除 · 与 Tooltip 实时联动", "Esc to cancel · Backspace to clear · synced with tooltips"],
+  resetShortcuts: ["恢复默认快捷键", "Reset shortcuts"],
+  recording: ["请按下快捷键…", "Press shortcut…"],
+  shortcutSaved: ["快捷键已更新", "Shortcut updated"],
+  shortcutConflict: ["快捷键与「{name}」重复", "Shortcut already used by “{name}”"],
+  theme: ["主题模式", "Theme"],
+  themeDesc: ["切换浅色或深色外观", "Switch between light and dark appearance"],
+  light: ["浅色 (Light)", "Light"],
+  dark: ["深色 (Dark)", "Dark"],
+  language: ["界面语言", "Language"],
+  languageDesc: ["实时切换界面语言", "Switch the interface language instantly"],
+  sparkle: ["输入框星光闪烁特效", "Composer sparkle effect"],
+  sparkleDesc: ["微妙优雅的边框微光与星尘粒子", "Subtle border glow and stardust particles"],
+  currentVersion: ["当前版本", "Current version"],
+  checkUpdates: ["检查更新", "Check for updates"],
+  latestVersion: ["当前已是最新版本", "You are on the latest version"],
+  autoUpdate: ["自动检查更新", "Automatically check for updates"],
+  autoUpdateDesc: ["启动时后台检测新版本发布", "Check for new releases in the background at launch"],
+  settingsSaved: ["设置已保存", "Settings saved"],
+  projectModalTitle: ["创建项目", "Create project"],
+  projectName: ["项目名称", "Project name"],
+  projectPath: ["源文件夹（绝对路径）", "Source folder (absolute path)"],
+  projectNamePlaceholder: ["例如：memlog", "e.g. memlog"],
+  createProject: ["创建项目", "Create project"],
+  projectCreated: ["项目已创建", "Project created"],
+  projectLocated: ["已定位项目", "Project located"],
+  ctxWindow: ["上下文窗口", "Context window"],
+  ctxMessages: ["消息", "Messages"],
+  ctxTools: ["工具", "Tools"],
+  ctxSystem: ["系统提示词", "System prompt"],
+  ctxSkills: ["技能", "Skills"],
+  ctxMemory: ["记忆 (memlog)", "Memory (memlog)"],
+  ctxOther: ["其他", "Other"],
+  ctxCache: ["缓存命中率", "Cache hit rate"],
+  thinkingOff: ["关闭", "Off"],
+  thinkingLow: ["低", "Low"],
+  thinkingMedium: ["中", "Medium"],
+  thinkingHigh: ["高", "High"],
+  thinkingUltra: ["极高", "Ultra"],
+  chooseModel: ["选择模型", "Choose model"],
+  thinkingLevel: ["思考程度", "Thinking level"],
+  noThinking: ["当前模型不支持思考程度调节", "This model does not support thinking levels"],
+  chooseSkills: ["选择 Skills（可多选）", "Choose skills (multi-select)"],
+  removeSkill: ["移除技能", "Remove skill"],
+  gitWorktree: ["Git Worktree", "Git Worktree"],
+  worktreeOn: ["使用独立 Git Worktree 隔离分支", "Use an isolated Git worktree branch"],
+  addImage: ["添加图片", "Add image"],
+  imageAttached: ["已添加图片", "Image attached"],
+  imageMessage: ["[图片]", "[Image]"],
+  authModeTitle: ["授权模式（.pi）", "Approval mode (.pi)"],
+  authAlwaysDesc: ["自动执行所有工具与命令", "Run all tools and commands automatically"],
+  authAskDesc: ["写入文件与执行命令前弹窗确认", "Confirm before writing files or running commands"],
+  authPlanDesc: ["仅允许只读分析工具", "Allow read-only analysis tools only"],
+  voiceUnavailable: ["预览模式暂不支持语音输入", "Voice input is unavailable in this preview"],
+  windowPreview: ["预览模式：窗口 API 不可用", "Preview mode: window API unavailable"],
+  windowCloseSent: ["已发送窗口关闭请求", "Window close requested"],
+  noFiles: ["暂无改动文件", "No changed files"],
+  noDiff: ["暂无 Diff 内容", "No diff available"],
+  fileChanged: ["已定位到 {path}", "Focused {path}"],
+  revealFile: ["在资源管理器中定位", "Reveal in File Explorer"],
+  openFileLocally: ["在本地打开", "Open locally"],
+  copyAbsolutePath: ["复制绝对路径", "Copy absolute path"],
+  pathCopied: ["已复制绝对路径", "Absolute path copied"],
+  fileActionFailed: ["文件操作失败：{message}", "File action failed: {message}"],
+  directoryPickFailed: ["无法打开目录选择器：{message}", "Could not open folder picker: {message}"],
+  forkEntryMissing: ["当前轮次缺少会话 Entry ID，请先完成一轮真实对话后重试", "This turn has no session entry ID yet; finish a live turn and try again"],
+  forkFailed: ["Fork 失败：{message}", "Fork failed: {message}"],
+  sendFailed: ["发送失败：{message}", "Send failed: {message}"],
+  abortFailed: ["中断失败：{message}", "Abort failed: {message}"],
+  streamUnavailable: ["聊天事件流不可用", "Chat event stream unavailable"],
+  extensionUiReplyFailed: ["扩展交互回传失败：{message}", "Extension UI reply failed: {message}"],
+  extensionUiCancelled: ["已取消扩展交互", "Extension prompt cancelled"],
+  project: ["项目", "Project"],
+  copyConversation: ["复制会话", "Copy conversation"],
+  localReply: ["已在本地预览模式处理「{text}」。连接 Go 后端后，这里会实时显示 pi 的流式回答、工具调用与真实文件 Diff。", "Handled “{text}” in local preview mode. With the Go backend connected, pi's streaming answer, tool calls and real file diffs appear here."],
+  apiUnavailable: ["后端 API 不可用，已降级到本地 state.js", "Backend API unavailable — fell back to local state.js"],
+  queuedBadge: ["排队 #{number}", "Queued #{number}"],
+  authModes: ["始终授权|Ask 确认|Plan 只读", "Always Allow|Ask Confirm|Plan Read-Only"],
+  taskAnchor: ["任务 · {title}", "Task · {title}"]
+};
+
+function t(key, vars = {}) {
+  const entry = STRINGS[key];
+  let text;
+  if (Array.isArray(entry)) {
+    text = entry[state.language === "en" ? 1 : 0];
+  } else if (typeof entry === "object" && entry) {
+    text = entry[state.language === "en" ? "en" : "zh"];
+  } else {
+    text = key;
+  }
+  return String(text).replace(/\{(\w+)\}/g, (_, name) => (vars[name] ?? `{${name}}`));
+}
+
+function authModeLabels() {
+  return t("authModes").split("|");
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shortcuts & tooltips                                                       */
+/* -------------------------------------------------------------------------- */
+
+const SHORTCUT_DEFS = [
+  { id: "newChat", nameKey: "newChat", def: "Ctrl+N" },
+  { id: "toggleLeft", nameKey: "toggleLeft", def: "Ctrl+B" },
+  { id: "toggleRight", nameKey: "toggleRight", def: "Ctrl+Alt+B" },
+  { id: "search", nameKey: "search", def: "Ctrl+K" },
+  { id: "steer", nameKey: "steer", def: "Ctrl+Enter" },
+  { id: "archive", nameKey: "archive", def: "Ctrl+Alt+A" },
+  { id: "settings", nameKey: "settings", def: "Ctrl+," },
+  { id: "copyReply", nameKey: "copyReply", def: "Ctrl+Shift+C" },
+  { id: "quoteReply", nameKey: "quoteReply", def: "Ctrl+Shift+Q" },
+  { id: "forkReply", nameKey: "forkReply", def: "Ctrl+Shift+F" },
+  { id: "reviewChanges", nameKey: "review", def: "Ctrl+Shift+R" },
+  { id: "attachFile", nameKey: "attachFile", def: "Ctrl+U" },
+  { id: "modelPicker", nameKey: "modelPicker", def: "Ctrl+M" },
+  { id: "toggleFiles", nameKey: "filesDiff", def: "Ctrl+Shift+B" },
+  { id: "convMenu", nameKey: "convMenu", def: "Alt+Shift+M" },
+  { id: "send", nameKey: "send", def: "Enter" }
+];
+
+const TOOLTIP_NAMES = {
+  search: "search",
+  toggleLeft: "toggleLeft",
+  toggleRight: "toggleRight",
+  newChat: "newChat",
+  sortProjects: "sortProjects",
+  newProject: "newProject",
+  settings: "settings",
+  convMenu: "convMenu",
+  toggleFiles: "filesDiff",
+  minimize: "minimize",
+  maximize: "maximize",
+  restoreWindow: "restoreWindow",
+  close: "closeWindow",
+  attachFile: "attachFile",
+  authMode: "authMode",
+  skills: "skills",
+  worktree: "worktree",
+  contextWindow: "contextWindow",
+  modelPicker: "modelPicker",
+  voiceInput: "voiceInput",
+  send: "send",
+  stop: "stop",
+  copyReply: "copyReply",
+  quoteReply: "quoteReply",
+  forkReply: "forkReply",
+  review: "review",
+  copyCode: "copyCode",
+  more: "more",
+  archiveItem: "archive",
+  queueSteer: "queueSteer",
+  queueEdit: "queueEdit",
+  queueDelete: "queueDelete",
+  mcpTest: "testConnection",
+  browse: "browse",
+  restore: "restore"
+};
+
+Object.assign(STRINGS, {
+  toggleLeft: ["折叠/展开左侧栏", "Toggle left sidebar"],
+  toggleRight: ["折叠/展开右侧栏", "Toggle right sidebar"],
+  search: ["全局搜索", "Global search"],
+  steer: ["立即发送 (Steer)", "Steer message"],
+  attachFile: ["添加附件", "Add attachment"],
+  modelPicker: ["选择模型", "Choose model"],
+  voiceInput: ["语音输入", "Voice input"],
+  convMenu: ["当前对话操作", "Conversation actions"],
+  sortProjects: ["切换项目排序", "Sort projects"],
+  newProject: ["新建项目", "New project"],
+  worktree: ["Git Worktree 隔离", "Isolate with Git worktree"],
+  contextWindow: ["上下文窗口详情", "Context window details"],
+  minimize: ["最小化", "Minimize"],
+  maximize: ["最大化", "Maximize"],
+  restoreWindow: ["还原窗口", "Restore window"],
+  closeWindow: ["关闭窗口", "Close window"],
+  send: ["发送", "Send"],
+  stop: ["停止生成", "Stop generating"],
+  more: ["更多操作", "More actions"],
+  queueSteer: ["立即发送", "Steer"],
+  queueEdit: ["拉回编辑", "Edit"],
+  queueDelete: ["删除排队消息", "Delete queued message"]
+});
+
+function shortcutEntry(id) {
+  return state.shortcuts.find((item) => item.id === id);
+}
+
+function getShortcut(id) {
+  const entry = shortcutEntry(id);
+  return entry ? entry.keys || "" : "";
+}
+
+function tooltipName(key) {
+  const entry = shortcutEntry(key);
+  const nameKey = entry ? entry.nameKey : TOOLTIP_NAMES[key] || key;
+  return t(nameKey);
+}
+
+function refreshTooltips(root = document) {
+  $$("[data-tt-key]", root).forEach((el) => {
+    const key = el.dataset.ttKey || "";
+    const name = el.dataset.ttName || tooltipName(key);
+    const keys = getShortcut(key);
+    el.dataset.tooltip = keys ? `${name} (${keys})` : name;
+    if (el.hasAttribute("title")) el.removeAttribute("title");
+  });
+}
+
+let tooltipTarget = null;
+let tooltipTimer = null;
+
+function hideTooltip() {
+  clearTimeout(tooltipTimer);
+  tooltipTarget = null;
+  const tip = $("tooltip");
+  if (!tip) return;
+  tip.classList.remove("visible");
+  setTimeout(() => {
+    if (!tip.classList.contains("visible")) tip.hidden = true;
+  }, 130);
+}
+
+function showTooltip(target) {
+  const text = target?.dataset?.tooltip;
+  if (!text) return;
+  const tip = $("tooltip");
+  if (!tip) return;
+  tip.textContent = text;
+  tip.hidden = false;
+  tip.classList.remove("visible");
+  const rect = target.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
+  let top = rect.top - tipRect.height - 7;
+  if (top < 8) top = rect.bottom + 7;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  requestAnimationFrame(() => tip.classList.add("visible"));
+}
+
+function bindTooltipEvents() {
+  document.addEventListener("mouseover", (event) => {
+    const target = event.target.closest("[data-tooltip]");
+    if (!target || target === tooltipTarget) return;
+    clearTimeout(tooltipTimer);
+    tooltipTarget = target;
+    tooltipTimer = setTimeout(() => showTooltip(target), 260);
+  });
+  document.addEventListener("mouseout", (event) => {
+    const target = event.target.closest("[data-tooltip]");
+    if (!target) return;
+    if (event.relatedTarget && target.contains(event.relatedTarget)) return;
+    hideTooltip();
+  });
+  document.addEventListener("focusin", (event) => {
+    const target = event.target.closest("[data-tooltip]");
+    if (target) showTooltip(target);
+  });
+  document.addEventListener("focusout", () => hideTooltip());
+}
+
+function matchShortcut(event, keys) {
+  if (!keys) return false;
+  const parts = String(keys).split("+").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return false;
+  const key = parts.pop();
+  const needCtrl = parts.includes("ctrl");
+  const needAlt = parts.includes("alt");
+  const needShift = parts.includes("shift");
+  const needMeta = parts.includes("meta");
+  if (needCtrl !== event.ctrlKey) return false;
+  if (needAlt !== event.altKey) return false;
+  if (needShift !== event.shiftKey) return false;
+  if (needMeta !== event.metaKey) return false;
+  if (key === "enter") return event.key === "Enter";
+  if (key === "escape") return event.key === "Escape";
+  if (key === "space") return event.key === " ";
+  return event.key.toLowerCase() === key;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Utilities                                                                  */
+/* -------------------------------------------------------------------------- */
+
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+}[ch]));
+
+const escapeAttr = escapeHtml;
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function fmtTok(n) {
+  const value = Number(n) || 0;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M tok`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K tok`;
+  return `${value} tok`;
+}
+
+function fmtDuration(seconds) {
+  return t("seconds", { seconds: Math.max(1, Math.round(seconds)) });
+}
+
+function fmtShortDuration(ms) {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(String(text ?? ""));
+    return true;
+  } catch {
+    try {
+      const area = document.createElement("textarea");
+      area.value = String(text ?? "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function contentText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === "string") return part;
+      if (!part || typeof part !== "object") return "";
+      if (typeof part.text === "string") return part.text;
+      if (typeof part.content === "string") return part.content;
+      return "";
+    }).join("");
+  }
+  if (content && typeof content === "object") {
+    if (typeof content.text === "string") return content.text;
+    if (typeof content.content === "string") return content.content;
+  }
+  return "";
+}
+
+function normalizeLanguage(value) {
+  const text = String(value || "").toLowerCase();
+  return text === "en" || text.startsWith("en-") || text === "english" ? "en" : "zh-CN";
+}
+
+function showToast(message, type = "info", duration = 2200) {
+  const stack = $("toastStack");
+  if (!stack) return;
+  const toast = document.createElement("div");
+  toast.className = `toast${type === "success" ? " success" : type === "danger" ? " danger" : ""}`;
+  toast.textContent = message;
+  stack.appendChild(toast);
+  setTimeout(() => {
+    toast.classList.add("out");
+    setTimeout(() => toast.remove(), 190);
+  }, duration);
+  while (stack.children.length > 4) stack.firstElementChild.remove();
+}
+
+function openDialog(options = {}) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "dialog-overlay";
+    overlay.tabIndex = -1;
+    const hasInput = Boolean(options.input);
+    overlay.innerHTML = `
+      <div class="dialog-card">
+        <div class="dialog-head">${escapeHtml(options.title || t("confirm"))}</div>
+        <div class="dialog-body">
+          ${options.message ? `<div style="margin-bottom:${hasInput ? "10" : "0"}px">${escapeHtml(options.message)}</div>` : ""}
+          ${hasInput ? `<input id="dialogInput" class="text-input" value="${escapeAttr(options.value || "")}" placeholder="${escapeAttr(options.placeholder || "")}" />` : ""}
+        </div>
+        <div class="dialog-actions">
+          <button class="secondary-btn" type="button" data-dialog-cancel>${t("cancel")}</button>
+          <button class="primary-btn" type="button" data-dialog-ok>${t("confirm")}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector("#dialogInput");
+    const done = (value) => {
+      overlay.remove();
+      resolve(value);
+    };
+    overlay.querySelector("[data-dialog-cancel]").onclick = () => done(null);
+    overlay.querySelector("[data-dialog-ok]").onclick = () => done(hasInput ? input.value : true);
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) done(null);
+    });
+    overlay.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { event.preventDefault(); done(null); }
+      if (event.key === "Enter" && hasInput) { event.preventDefault(); done(input.value); }
+    });
+    setTimeout(() => (hasInput ? input : overlay).focus(), 0);
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* API client                                                                 */
+/* -------------------------------------------------------------------------- */
+
+const API = {
+  async request(path, options = {}) {
+    const {
+      method = "GET",
+      body,
+      timeout = 2500,
+      headers = {}
+    } = options;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(path, {
+        method,
+        headers: {
+          Accept: "application/json",
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...headers
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        let detail = `${response.status} ${response.statusText}`.trim();
+        try {
+          const failure = await response.json();
+          detail = failure?.error || failure?.message || detail;
+        } catch {
+          // Keep the HTTP status fallback when the error body is not JSON.
+        }
+        const error = new Error(detail);
+        error.status = response.status;
+        throw error;
+      }
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) return await response.json();
+      const text = await response.text();
+      if (!text) return {};
+      try { return JSON.parse(text); } catch { return text; }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+};
+
+function chatAction(action, payload = {}) {
+  API.request(`/api/chat/${action}`, { method: "POST", body: payload, timeout: 1600 }).catch(() => {});
+}
+
+/* -------------------------------------------------------------------------- */
+/* State normalization                                                        */
+/* -------------------------------------------------------------------------- */
+
+const DEFAULT_CONTEXT_BREAKDOWN = [
+  { label: "消息", pct: 68.4, color: "#1084fe" },
+  { label: "工具", pct: 16.2, color: "#009957" },
+  { label: "系统提示词", pct: 6.8, color: "#8b5cf6" },
+  { label: "技能", pct: 4.5, color: "#f59e0b" },
+  { label: "记忆 (memlog)", pct: 3.1, color: "#06b6d4" },
+  { label: "其他", pct: 1.0, color: "#9ca3af" }
+];
+
+function parseDiffStats(diff) {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of String(diff || "").split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) additions++;
+    if (line.startsWith("-") && !line.startsWith("---")) deletions++;
+  }
+  return { additions, deletions };
+}
+
+function normalizeFile(input, extras = {}) {
+  if (!input) return null;
+  if (typeof input === "string") {
+    const existing = (state.files || []).find((file) => file.path === input);
+    const diff = extras.diff || existing?.diff || "";
+    const stats = parseDiffStats(diff);
+    return {
+      path: input,
+      diff,
+      additions: Number.isFinite(Number(extras.additions)) ? Number(extras.additions) : stats.additions,
+      deletions: Number.isFinite(Number(extras.deletions)) ? Number(extras.deletions) : stats.deletions,
+      status: extras.status || "modified"
+    };
+  }
+  const raw = input || {};
+  const path = raw.path || raw.file || raw.filename || raw.name || String(input);
+  const diff = raw.diff || raw.patch || extras.diff || "";
+  const stats = parseDiffStats(diff);
+  return {
+    path,
+    diff,
+    additions: Number.isFinite(Number(raw.additions ?? raw.added ?? raw.linesAdded ?? extras.additions))
+      ? Number(raw.additions ?? raw.added ?? raw.linesAdded ?? extras.additions)
+      : stats.additions,
+    deletions: Number.isFinite(Number(raw.deletions ?? raw.deleted ?? raw.linesDeleted ?? extras.deletions))
+      ? Number(raw.deletions ?? raw.deleted ?? raw.linesDeleted ?? extras.deletions)
+      : stats.deletions,
+    status: raw.status || extras.status || "modified"
+  };
+}
+
+function normalizeFiles(input) {
+  if (!Array.isArray(input)) return [];
+  return input.map((item) => normalizeFile(item)).filter(Boolean);
+}
+
+function normalizeTools(input) {
+  if (!Array.isArray(input)) return [];
+  return input.map((tool, index) => {
+    if (typeof tool === "string") {
+      return { ok: true, cmd: tool, time: "", output: "" };
+    }
+    return {
+      ok: tool.ok ?? tool.success ?? tool.status !== "error",
+      cmd: tool.cmd || tool.command || tool.name || tool.tool || `tool ${index + 1}`,
+      time: tool.time || tool.duration || (tool.durationMs ? fmtShortDuration(tool.durationMs) : ""),
+      output: tool.output || tool.result || tool.message || ""
+    };
+  });
+}
+
+function normalizeTurn(raw = {}, index = 0) {
+  const user = raw.user ?? raw.prompt ?? raw.input ?? "";
+  const reply = raw.reply ?? raw.answer ?? raw.text ?? raw.output ?? contentText(raw.content) ?? "";
+  return {
+    id: String(raw.id || `turn_${index + 1}`),
+    entryId: raw.entryId || raw.entry_id || raw.userEntryId || raw.messageEntryId || "",
+    assistantEntryId: raw.assistantEntryId || raw.assistant_entry_id || "",
+    anchor: raw.anchor || raw.title || `${t("task")} · ${String(user).slice(0, 32)}`,
+    duration: raw.duration || (raw.durationMs ? fmtDuration(raw.durationMs / 1000) : ""),
+    user,
+    thinking: raw.thinking || raw.reasoning || "",
+    tools: normalizeTools(raw.tools || raw.toolCalls),
+    reply,
+    files: normalizeFiles(raw.files || raw.filesChanged || raw.changedFiles),
+    images: Array.isArray(raw.images) ? raw.images : [],
+    pending: Boolean(raw.pending)
+  };
+}
+
+function normalizeConversation(raw = {}, index = 0) {
+  const project = (state.projects || []).find((item) =>
+    item.id === raw.projectId || item.path === raw.projectPath || item.name === raw.project
+  );
+  let turns = Array.isArray(raw.turns) ? raw.turns.map(normalizeTurn) : [];
+  if (!turns.length && Array.isArray(raw.messages)) {
+    let current = null;
+    for (const message of raw.messages) {
+      const role = message.role || message.type;
+      const text = contentText(message.content ?? message.text ?? message.message);
+      if (role === "user") {
+        if (current) turns.push(current);
+        current = normalizeTurn({ user: text, reply: "", id: message.id }, turns.length);
+      } else if (role === "assistant") {
+        if (!current) current = normalizeTurn({ user: "", reply: text, id: message.id }, turns.length);
+        else current.reply = text;
+      }
+    }
+    if (current) turns.push(current);
+  }
+  return {
+    id: String(raw.id || raw.sessionId || `c_${index + 1}`),
+    sessionId: String(raw.sessionId || raw.session_id || ((raw.filePath || raw.sessionPath) && raw.id ? raw.id : "") || ""),
+    sessionPath: String(raw.sessionPath || raw.session_path || raw.filePath || raw.file_path || ""),
+    parentSessionPath: String(raw.parentSessionPath || raw.parent_session_path || ""),
+    cwd: String(raw.cwd || raw.projectPath || raw.project_path || ""),
+    lastEntryId: String(raw.lastEntryId || raw.last_entry_id || raw.leafId || ""),
+    title: raw.title || raw.name || `Conversation ${index + 1}`,
+    projectId: raw.projectId || project?.id || state.projects?.[0]?.id || null,
+    pinned: Boolean(raw.pinned),
+    unread: Boolean(raw.unread),
+    archived: Boolean(raw.archived),
+    running: Boolean(raw.running),
+    contextPct: Number(raw.contextPct ?? raw.contextPercent ?? 12),
+    contextBreakdown: Array.isArray(raw.contextBreakdown) ? raw.contextBreakdown : DEFAULT_CONTEXT_BREAKDOWN,
+    cacheHit: Number(raw.cacheHit ?? raw.cacheHitRate ?? 0),
+    metrics: raw.metrics || {
+      ttft: raw.ttft || "0.0s",
+      tps: raw.tps || "0 token/s",
+      totalTok: raw.totalTokens ? fmtTok(raw.totalTokens) : "0 tok",
+      cache: raw.cacheHitRate != null ? `${raw.cacheHitRate}%` : "0%"
+    },
+    turns,
+    files: normalizeFiles(raw.files)
+  };
+}
+
+function normalizeProject(raw = {}, index = 0) {
+  return {
+    id: String(raw.id || `p_${index + 1}`),
+    name: raw.name || raw.title || `Project ${index + 1}`,
+    path: raw.path || raw.root || raw.projectPath || ""
+  };
+}
+
+function normalizeModel(raw = {}, index = 0) {
+  const provider = raw.provider || raw.providerName || "custom";
+  const id = raw.id || raw.model || `model_${index + 1}`;
+  const nativeThink = Boolean(raw.nativeThink ?? raw.reasoning ?? raw.supportsThinking ?? (Array.isArray(raw.efforts) && raw.efforts.length));
+  const efforts = Array.isArray(raw.efforts)
+    ? raw.efforts
+    : nativeThink ? ["off", "low", "medium", "high", "ultra"] : [];
+  return {
+    id: String(id),
+    name: raw.name || raw.displayName || `${id} (${provider})`,
+    provider,
+    baseUrl: raw.baseUrl || raw.baseURL || "",
+    api: raw.api || "openai",
+    nativeThink,
+    source: raw.source || raw.origin || "",
+    efforts,
+    effortIdx: Number.isInteger(raw.effortIdx) ? raw.effortIdx : Math.max(0, Math.min(efforts.length - 1, 2))
+  };
+}
+
+function extractModels(root) {
+  const out = [];
+  const push = (item, provider) => {
+    const merged = typeof item === "string" ? { id: item } : { ...item };
+    if (provider && !merged.provider) merged.provider = provider;
+    out.push(normalizeModel(merged, out.length));
+  };
+  if (Array.isArray(root)) {
+    root.forEach((item) => push(item));
+    return out;
+  }
+  if (!root || typeof root !== "object") return out;
+  const list = root.models || root.modelList || root.data;
+  if (Array.isArray(list)) {
+    list.forEach((item) => push(item));
+  }
+  if (root.providers && typeof root.providers === "object") {
+    for (const [provider, config] of Object.entries(root.providers)) {
+      for (const model of config?.models || []) push(model, provider);
+    }
+  }
+  return out;
+}
+
+function normalizeMcpServers(raw) {
+  if (!raw) return [];
+  const out = [];
+  let source = [];
+  if (Array.isArray(raw)) {
+    source = raw;
+  } else if (Array.isArray(raw.mcpServers)) {
+    source = raw.mcpServers;
+  } else if (raw.mcpServers && typeof raw.mcpServers === "object") {
+    source = Object.entries(raw.mcpServers).map(([id, value]) => ({ id, ...(value || {}) }));
+  } else if (Array.isArray(raw.servers)) {
+    source = raw.servers;
+  } else if (raw.servers && typeof raw.servers === "object") {
+    source = Object.entries(raw.servers).map(([id, value]) => ({ id, ...(value || {}) }));
+  } else if (typeof raw === "object") {
+    source = Object.entries(raw)
+      .filter(([id]) => !id.startsWith("$") && id !== "autoEnableCodemode")
+      .map(([id, value]) => ({ id, ...(value || {}) }));
+  }
+  for (const item of source) {
+    if (!item || typeof item !== "object") continue;
+    const transport = item.transport || item.type || (item.url ? "http" : "stdio");
+    out.push({
+      id: String(item.id || item.name || `mcp_${out.length + 1}`),
+      displayName: item.displayName || item.title || "",
+      transport,
+      command: item.command || "",
+      args: Array.isArray(item.args) ? item.args.join(" ") : (item.args || ""),
+      env: item.env && typeof item.env === "object" ? Object.entries(item.env).map(([key, value]) => `${key}=${value}`).join(", ") : (item.env || ""),
+      tools: Number(item.tools ?? item.toolCount ?? 0),
+      enabled: item.enabled !== false,
+      status: item.status || "",
+      testStatus: item.testStatus || "",
+      testLatency: item.testLatency || null
+    });
+  }
+  return out;
+}
+
+function normalizeExtensions(raw) {
+  if (!raw) return [];
+  let source = [];
+  if (Array.isArray(raw)) source = raw;
+  else if (Array.isArray(raw.extensions)) source = raw.extensions;
+  else if (raw.extensions && typeof raw.extensions === "object") {
+    source = Object.entries(raw.extensions).map(([id, value]) => ({ id, ...(typeof value === "object" ? value : { path: String(value) }) }));
+  } else if (typeof raw === "object") {
+    source = Object.entries(raw).map(([id, value]) => ({ id, ...(typeof value === "object" ? value : { path: String(value) }) }));
+  }
+  return source.map((item, index) => {
+    if (typeof item === "string") return { id: item.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), path: item, enabled: true };
+    return {
+      id: String(item.id || item.name || `extension_${index + 1}`),
+      path: item.path || item.file || "",
+      enabled: item.enabled !== false
+    };
+  });
+}
+
+function normalizeSkills(raw) {
+  if (!raw) return [];
+  let source = [];
+  if (Array.isArray(raw)) source = raw;
+  else if (Array.isArray(raw.skills)) source = raw.skills;
+  else if (raw.skills && typeof raw.skills === "object") {
+    source = Object.entries(raw.skills).map(([id, value]) => ({ id, ...(typeof value === "object" ? value : { desc: String(value) }) }));
+  } else if (typeof raw === "object") {
+    source = Object.entries(raw).map(([id, value]) => ({ id, ...(typeof value === "object" ? value : { desc: String(value) }) }));
+  }
+  return source.map((item, index) => {
+    if (typeof item === "string") return { id: item, desc: "", enabled: true };
+    return {
+      id: String(item.id || item.name || `skill_${index + 1}`),
+      desc: item.desc || item.description || "",
+      enabled: item.enabled !== false
+    };
+  });
+}
+
+function ensureState() {
+  state.theme = state.theme === "dark" ? "dark" : "light";
+  state.language = normalizeLanguage(state.language);
+  state.sparkleEnabled = state.sparkleEnabled !== false;
+  state.autoUpdate = state.autoUpdate !== false;
+  state.privacyRedact = state.privacyRedact !== false;
+  state.codemodeEnabled = state.codemodeEnabled !== false;
+  state.memlogEnabled = state.memlogEnabled !== false;
+  state.toolPreset = state.toolPreset || "default";
+  state.mcpExposure = state.mcpExposure || "codemode";
+  state.memlogDataDir = state.memlogDataDir || "~/.pi/agent/memlog";
+  state.authModeIndex = Number.isInteger(state.authModeIndex) ? state.authModeIndex : 0;
+  state.modelIndex = Number.isInteger(state.modelIndex) ? state.modelIndex : 0;
+  state.windowMaximized = Boolean(state.windowMaximized);
+  state.backendOnline = Boolean(state.backendOnline);
+  state.settingsLoaded = Boolean(state.settingsLoaded);
+  state.modelsLoadedFromApi = Boolean(state.modelsLoadedFromApi);
+  state.heatmapCache = state.heatmapCache || {};
+  state.heatmapRequests = state.heatmapRequests || {};
+  state.queue = Array.isArray(state.queue) ? state.queue : [];
+  state.extensionStatuses = state.extensionStatuses && typeof state.extensionStatuses === "object" ? state.extensionStatuses : {};
+  state.extensionWidgets = state.extensionWidgets && typeof state.extensionWidgets === "object" ? state.extensionWidgets : {};
+  state.attachments = [];
+  state.reviewFiles = null;
+  state.activeProjectId = state.activeProjectId || null;
+  state.mcpFormOpen = Boolean(state.mcpFormOpen);
+  state.extFormOpen = Boolean(state.extFormOpen);
+  state.skillFormOpen = Boolean(state.skillFormOpen);
+  state.newModel = state.newModel || { api: "openai", nativeThink: true };
+
+  const legacyShortcuts = new Map((Array.isArray(state.shortcuts) ? state.shortcuts : []).map((item) => [item.id, item.keys]));
+  const savedShortcuts = state._savedShortcutKeys || {};
+  state.shortcuts = SHORTCUT_DEFS.map((def) => ({
+    id: def.id,
+    nameKey: def.nameKey,
+    def: def.def,
+    keys: savedShortcuts?.[def.id] ?? legacyShortcuts.get(def.id) ?? def.def
+  }));
+
+  state.projects = Array.isArray(state.projects) ? state.projects.map(normalizeProject) : [];
+  state.conversations = Array.isArray(state.conversations) ? state.conversations.map(normalizeConversation) : [];
+  state.models = Array.isArray(state.models) && state.models.length ? state.models.map(normalizeModel) : [normalizeModel({ id: "group/ds", name: "DeepSeek (group/ds)", provider: "magpie", nativeThink: true })];
+  state.modelIndex = Math.min(state.modelIndex, state.models.length - 1);
+  state.mcpServers = normalizeMcpServers(state.mcpServers || []);
+  state.extensions = normalizeExtensions(state.extensions || []);
+  state.allSkills = normalizeSkills(state.allSkills || []);
+  state.files = normalizeFiles(state.files || []);
+
+  for (const conversation of state.conversations) {
+    conversation.pinned = Boolean(conversation.pinned);
+    conversation.unread = Boolean(conversation.unread);
+    conversation.archived = Boolean(conversation.archived);
+    conversation.running = Boolean(conversation.running);
+    conversation.turns = conversation.turns.map((turn, index) => {
+      const normalized = normalizeTurn(turn, index);
+      if (!normalized.files.length) normalized.files = demoFilesFor(conversation.id, normalized.id);
+      return normalized;
+    });
+    if (!conversation.files.length) {
+      const fromTurns = conversation.turns.flatMap((turn) => turn.files);
+      conversation.files = fromTurns;
+    }
+  }
+
+  if (!state.conversations.length) {
+    state.conversations.push(makeNewConversation());
+  }
+  if (!state.conversations.some((conversation) => conversation.id === state.activeConvId && !conversation.archived)) {
+    const first = state.conversations.find((conversation) => !conversation.archived) || state.conversations[0];
+    state.activeConvId = first.id;
+  }
+  const active = state.conversations.find((conversation) => conversation.id === state.activeConvId);
+  if (active && !active.files.length) active.files = collectConvFiles(active);
+}
+
+function demoFilesFor(conversationId, turnId) {
+  const key = `${conversationId}:${turnId}`;
+  if (key === "c1:t1") {
+    return state.files.map((file) => normalizeFile(file));
+  }
+  if (key === "c1:t2") {
+    return [normalizeFile("src/sleep.ae")];
+  }
+  if (key === "c2:t3") {
+    return [
+      normalizeFile({ path: "preview/index.html", additions: 186, deletions: 42, diff: "@@ -1,4 +1,8 @@\n+ New global search overlay\n+ Window API bindings\n-  Legacy topbar search\n" }),
+      normalizeFile({ path: "preview/app.js", additions: 640, deletions: 210, diff: "@@ -1,3 +1,9 @@\n+ API-first bootstrap\n+ Graceful state.js fallback\n+ Global keyboard registry\n" }),
+      normalizeFile({ path: "preview/styles.css", additions: 36, deletions: 8, diff: "@@ -620,3 +620,10 @@\n+ Nova motion tokens\n+ Custom search overlay\n" })
+    ];
+  }
+  return [];
+}
+
+function collectConvFiles(conversation) {
+  const map = new Map();
+  for (const file of conversation.files || []) {
+    const normalized = normalizeFile(file);
+    if (normalized) map.set(normalized.path, normalized);
+  }
+  for (const turn of conversation.turns || []) {
+    for (const file of turn.files || []) {
+      const normalized = normalizeFile(file);
+      if (normalized) map.set(normalized.path, normalized);
+    }
+  }
+  if (!map.size && conversation.id === "c1") {
+    for (const file of state.files) {
+      const normalized = normalizeFile(file);
+      if (normalized) map.set(normalized.path, normalized);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function makeNewConversation() {
+  const projectId = state.activeProjectId || state.projects?.[0]?.id || null;
+  const project = state.projects?.find((item) => item.id === projectId);
+  return {
+    id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    sessionId: "",
+    sessionPath: "",
+    parentSessionPath: "",
+    cwd: project?.path || "",
+    lastEntryId: "",
+    title: t("newChat"),
+    projectId,
+    pinned: false,
+    unread: false,
+    archived: false,
+    running: false,
+    contextPct: 3,
+    contextBreakdown: [{ label: "系统提示词", pct: 100, color: "#8b5cf6" }],
+    cacheHit: 0,
+    metrics: { ttft: "0.0s", tps: "0 token/s", totalTok: "0 tok", cache: "0%" },
+    turns: [],
+    files: []
+  };
+}
+
+function activeConv() {
+  return state.conversations.find((conversation) => conversation.id === state.activeConvId) || state.conversations[0];
+}
+
+function activeFiles() {
+  const conversation = activeConv();
+  if (state.reviewFiles && state.reviewFiles.conversationId === conversation?.id) {
+    return state.reviewFiles.files;
+  }
+  return conversation ? collectConvFiles(conversation) : [];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Local persistence                                                          */
+/* -------------------------------------------------------------------------- */
+
+function loadLocalPrefs() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    for (const key of [
+      "theme", "language", "sparkleEnabled", "autoUpdate", "codemodeEnabled",
+      "memlogEnabled", "privacyRedact", "toolPreset", "mcpExposure", "memlogDataDir",
+      "worktreeEnabled", "authModeIndex", "version"
+    ]) {
+      if (saved[key] !== undefined) state[key] = saved[key];
+    }
+    state._savedShortcutKeys = saved.shortcuts && typeof saved.shortcuts === "object" ? saved.shortcuts : {};
+  } catch {
+    // Ignore a corrupt local preview cache.
+  }
+}
+
+function persistPrefs() {
+  try {
+    const shortcuts = Object.fromEntries(state.shortcuts.map((item) => [item.id, item.keys]));
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      theme: state.theme,
+      language: state.language,
+      sparkleEnabled: state.sparkleEnabled,
+      autoUpdate: state.autoUpdate,
+      codemodeEnabled: state.codemodeEnabled,
+      memlogEnabled: state.memlogEnabled,
+      privacyRedact: state.privacyRedact,
+      toolPreset: state.toolPreset,
+      mcpExposure: state.mcpExposure,
+      memlogDataDir: state.memlogDataDir,
+      worktreeEnabled: state.worktreeEnabled,
+      authModeIndex: state.authModeIndex,
+      version: state.version,
+      shortcuts
+    }));
+  } catch {
+    // Local preview can still run with in-memory state.
+  }
+}
+
+function collectSettings() {
+  return {
+    theme: state.theme,
+    language: state.language,
+    sparkleEnabled: state.sparkleEnabled,
+    autoUpdate: state.autoUpdate,
+    codemode: state.codemodeEnabled,
+    mcpExposure: state.mcpExposure,
+    memlogEnabled: state.memlogEnabled,
+    memlogDataDir: state.memlogDataDir,
+    privacyRedact: state.privacyRedact,
+    toolPreset: state.toolPreset,
+    worktreeEnabled: state.worktreeEnabled,
+    authModeIndex: state.authModeIndex,
+    shortcuts: Object.fromEntries(state.shortcuts.map((item) => [item.id, item.keys]))
+  };
+}
+
+let settingsSaveTimer = null;
+
+function scheduleSettingsSave() {
+  persistPrefs();
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(() => {
+    saveSettingsToServer().catch(() => {});
+  }, 500);
+}
+
+async function saveSettingsToServer() {
+  try {
+    await API.request("/api/settings", { method: "PUT", body: collectSettings(), timeout: 2200 });
+    return true;
+  } catch {
+    try {
+      await API.request("/api/settings", { method: "POST", body: collectSettings(), timeout: 2200 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function applySettings(raw) {
+  const source = raw?.settings && typeof raw.settings === "object" ? raw.settings : raw;
+  if (!source || typeof source !== "object") return;
+  if (typeof source.theme === "string") state.theme = source.theme === "dark" ? "dark" : "light";
+  if (typeof source.darkMode === "boolean") state.theme = source.darkMode ? "dark" : "light";
+  if (source.language || source.lang) state.language = normalizeLanguage(source.language || source.lang);
+  if (typeof source.sparkleEnabled === "boolean") state.sparkleEnabled = source.sparkleEnabled;
+  if (typeof source.sparkle === "boolean") state.sparkleEnabled = source.sparkle;
+  if (typeof source.autoUpdate === "boolean") state.autoUpdate = source.autoUpdate;
+  if (typeof source.codemode === "boolean") state.codemodeEnabled = source.codemode;
+  if (typeof source.codemodeEnabled === "boolean") state.codemodeEnabled = source.codemodeEnabled;
+  if (typeof source.memlogEnabled === "boolean") state.memlogEnabled = source.memlogEnabled;
+  if (typeof source.memlog === "boolean") state.memlogEnabled = source.memlog;
+  if (typeof source.privacyRedact === "boolean") state.privacyRedact = source.privacyRedact;
+  if (typeof source.privacyRedaction === "boolean") state.privacyRedact = source.privacyRedaction;
+  if (typeof source.toolPreset === "string") state.toolPreset = source.toolPreset;
+  if (typeof source.mcpExposure === "string") state.mcpExposure = source.mcpExposure;
+  if (typeof source.memlogDataDir === "string" && source.memlogDataDir) state.memlogDataDir = source.memlogDataDir;
+  if (source.shortcuts) {
+    const map = Array.isArray(source.shortcuts)
+      ? Object.fromEntries(source.shortcuts.map((item) => [item.id, item.keys]))
+      : source.shortcuts;
+    for (const shortcut of state.shortcuts) {
+      if (typeof map[shortcut.id] === "string") shortcut.keys = map[shortcut.id];
+    }
+  }
+}
+
+async function loadSettingsFromServer() {
+  if (state.settingsLoaded) return;
+  try {
+    const data = await API.request("/api/settings", { timeout: 1800 });
+    applySettings(data);
+    state.settingsLoaded = true;
+    renderAll();
+    renderSettingsPane();
+  } catch {
+    // Keep the local preview settings.
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Bootstrap & API data                                                       */
+/* -------------------------------------------------------------------------- */
+
+function applyBootstrap(raw) {
+  const root = raw?.bootstrap && typeof raw.bootstrap === "object"
+    ? raw.bootstrap
+    : raw?.data?.bootstrap && typeof raw.data.bootstrap === "object"
+      ? raw.data.bootstrap
+      : raw?.data && typeof raw.data === "object" && !Array.isArray(raw.data)
+        ? raw.data
+        : raw;
+  if (!root || typeof root !== "object") return;
+  if (root.settings) {
+    applySettings(root.settings);
+    state.settingsLoaded = true;
+  }
+  if (Array.isArray(root.projects) && root.projects.length) {
+    state.projects = root.projects.map(normalizeProject);
+  }
+  if (Array.isArray(root.files) && root.files.length) {
+    state.files = normalizeFiles(root.files);
+  }
+  const conversations = root.conversations || root.sessions;
+  if (Array.isArray(conversations) && conversations.length) {
+    state.conversations = conversations.map(normalizeConversation);
+  }
+  const models = extractModels(root.models || root.modelList || root.providers || (Array.isArray(root.models) ? root.models : null));
+  if (models.length) {
+    state.models = models;
+    state.modelIndex = 0;
+    state.modelsLoadedFromApi = true;
+  }
+  const mcpRaw = root.mcpServers || root.mcp || root.mcpConfig;
+  if (mcpRaw) state.mcpServers = normalizeMcpServers(mcpRaw);
+  if (root.extensions) state.extensions = normalizeExtensions(root.extensions);
+  if (root.skills) state.allSkills = normalizeSkills(root.skills);
+  if (Array.isArray(root.heatmap)) {
+    state.heatmapCache.total = normalizeHeatmapDays(root.heatmap);
+  } else if (root.heatmap?.days) {
+    state.heatmapCache.total = normalizeHeatmapDays(root.heatmap.days);
+  }
+  if (root.activeConversationId || root.activeConvId) {
+    state.activeConvId = root.activeConversationId || root.activeConvId;
+  }
+  if (root.version) state.version = root.version;
+  if (root.window && typeof root.window.maximized === "boolean") state.windowMaximized = root.window.maximized;
+}
+
+async function bootstrap() {
+  try {
+    const data = await API.request("/api/bootstrap", { timeout: 2600 });
+    state.backendOnline = true;
+    applyBootstrap(data);
+    ensureState();
+    renderAll();
+    updateWindowButton();
+    connectChatStream();
+    loadSettingsFromServer();
+    loadModels().catch(() => {});
+    const firstHistory = state.conversations.find((item) => !item.archived && item.sessionId) || state.conversations.find((item) => item.sessionId);
+    if (firstHistory) void loadSessionDetail(firstHistory);
+  } catch {
+    state.backendOnline = false;
+    closeChatStream();
+    showToast(t("localMode"), "info", 2200);
+  }
+  renderSettingsBadge();
+}
+
+async function loadModels() {
+  if (state.modelsLoading) return;
+  state.modelsLoading = true;
+  try {
+    const data = await API.request("/api/models", { timeout: 1800 });
+    const models = extractModels(data);
+    if (models.length) {
+      state.models = models;
+      state.modelIndex = Math.min(state.modelIndex, models.length - 1);
+      state.modelsLoadedFromApi = true;
+      renderModelMenu();
+      if (state.activeSettingTab === "models") renderSettingsPane();
+    }
+  } catch {
+    // state.js models remain available.
+  } finally {
+    state.modelsLoading = false;
+  }
+}
+
+function normalizeHeatmapDays(raw) {
+  const source = Array.isArray(raw)
+    ? raw
+    : (raw?.days || raw?.data || raw?.heatmap?.days || raw?.heatmap?.data || []);
+  return source.map((day) => {
+    const tokens = Number(day.tokens ?? day.totalTokens ?? day.count ?? 0);
+    let level = Number(day.level);
+    if (!Number.isFinite(level)) {
+      if (tokens <= 0) level = 0;
+      else if (tokens < 200_000) level = 1;
+      else if (tokens < 700_000) level = 2;
+      else if (tokens < 1_800_000) level = 3;
+      else level = 4;
+    }
+    return {
+      date: day.date || day.day || "",
+      tokens,
+      level: Math.max(0, Math.min(4, level)),
+      cacheRate: Number(day.cacheRate ?? day.cacheHitRate ?? 0)
+    };
+  }).filter((day) => day.date);
+}
+
+async function loadHeatmap(range = state.heatmapRange) {
+  if (state.heatmapRequests[range]) return;
+  state.heatmapRequests[range] = true;
+  try {
+    const data = await API.request(`/api/heatmap?range=${encodeURIComponent(range)}`, { timeout: 2200 });
+    const days = normalizeHeatmapDays(data);
+    if (days.length) state.heatmapCache[range] = days;
+  } catch {
+    const count = range === "total" ? LOCAL_HEATMAP.length : Number(range);
+    state.heatmapCache[range] = LOCAL_HEATMAP.slice(-count);
+  } finally {
+    delete state.heatmapRequests[range];
+  }
+  if (!$("modalSettings").hidden && state.activeSettingTab === "usage") renderSettingsPane();
+}
+
+function heatmapDays(range) {
+  if (state.heatmapCache[range]) return state.heatmapCache[range];
+  const count = range === "total" ? LOCAL_HEATMAP.length : Number(range);
+  return LOCAL_HEATMAP.slice(-count);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rendering: shell                                                           */
+/* -------------------------------------------------------------------------- */
+
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  $("composerBox")?.classList.toggle("sparkle-enabled", state.sparkleEnabled);
+}
+
+function applyLanguage() {
+  document.documentElement.lang = state.language;
+  document.title = t("appTitle");
+  $$("[data-i18n]").forEach((element) => {
+    element.textContent = t(element.dataset.i18n);
+  });
+  const input = $("composerInput");
+  if (input) input.placeholder = t("placeholder");
+  const searchInput = $("searchInput");
+  if (searchInput) searchInput.placeholder = t("searchPlaceholder");
+  const hint = $("searchHint");
+  if (hint) hint.textContent = t("searchHint");
+  const projectName = $("inpProjName");
+  if (projectName) projectName.placeholder = t("projectNamePlaceholder");
+  const authLabel = $("authModeLabel");
+  if (authLabel) authLabel.textContent = authModeLabels()[state.authModeIndex] || authModeLabels()[0];
+  renderSettingsBadge();
+}
+
+function renderSettingsBadge() {
+  const badge = $("settingsApiBadge");
+  if (!badge) return;
+  badge.textContent = state.backendOnline ? t("apiBadge") : t("localBadge");
+  badge.title = state.backendOnline ? "Go API" : "state.js";
+}
+
+function renderAll() {
+  applyLanguage();
+  applyTheme();
+  renderSidebar();
+  renderTopbar();
+  renderMessages();
+  renderQueue();
+  renderSkills();
+  renderAddMenu();
+  renderAuthMenu();
+  renderModelMenu();
+  renderContextPopover();
+  renderRightPanel();
+  updateWindowButton();
+  refreshTooltips();
+}
+
+function renderSidebar() {
+  const pinned = $("pinnedList");
+  const recent = $("recentList");
+  const projects = $("projectList");
+  if (!pinned || !recent || !projects) return;
+
+  const renderConversation = (conversation) => {
+    const row = document.createElement("div");
+    row.className = `nav-item conv-row${conversation.id === state.activeConvId ? " active" : ""}`;
+    row.style.cursor = "pointer";
+    row.draggable = true;
+    row.innerHTML = `
+      <span style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
+        ${conversation.running ? '<span class="run-dot" aria-label="running"></span>' : ""}
+        ${conversation.unread ? '<span class="unread-dot" aria-label="unread"></span>' : ""}
+        <span class="nav-item-text">${escapeHtml(conversation.title)}</span>
+      </span>
+      <span class="row-actions">
+        <button class="icon-btn" style="width:22px;height:22px" type="button" data-quick="archive" data-tt-key="archive">
+          <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/></svg>
+        </button>
+        <button class="icon-btn" style="width:22px;height:22px" type="button" data-quick="more" data-tt-key="more">
+          <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg>
+        </button>
+      </span>`;
+    row.ondragstart = (event) => event.dataTransfer.setData("text/conv-id", conversation.id);
+    row.onclick = (event) => {
+      if (event.target.closest(".row-actions")) return;
+      selectConversation(conversation.id);
+    };
+    row.querySelector('[data-quick="archive"]').onclick = (event) => {
+      event.stopPropagation();
+      archiveConversation(conversation);
+    };
+    row.querySelector('[data-quick="more"]').onclick = (event) => {
+      event.stopPropagation();
+      openConvMenu(conversation, event.currentTarget);
+    };
+    return row;
+  };
+
+  pinned.innerHTML = "";
+  recent.innerHTML = "";
+  for (const conversation of state.conversations.filter((item) => !item.archived)) {
+    (conversation.pinned ? pinned : recent).appendChild(renderConversation(conversation));
+  }
+
+  projects.innerHTML = "";
+  const list = state.projects.map((project, index) => ({ ...project, __index: index }));
+  if (state.projectSortMode === "name") list.sort((a, b) => a.name.localeCompare(b.name));
+  for (const project of list) {
+    const row = document.createElement("div");
+    row.className = `nav-item conv-row${state.activeProjectId === project.id ? " active" : ""}`;
+    row.style.cursor = "pointer";
+    row.draggable = true;
+    row.innerHTML = `<span class="proj-row">${project.pinned ? '<span style="color:var(--accent);font-size:11px">★</span>' : ""}<span class="proj-name">${escapeHtml(project.name)}</span><span class="proj-path" title="${escapeAttr(project.path)}">${escapeHtml(project.path)}</span></span><span class="row-actions"><button class="icon-btn" style="width:22px;height:22px" data-proj-more data-tt-key="more" aria-label="${escapeAttr(t("more"))}" type="button"><svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg></button></span>`;
+    row.querySelector("[data-proj-more]").onclick = (ev) => {
+      ev.stopPropagation();
+      openProjectMenu(project, ev.currentTarget);
+    };
+    row.ondragstart = (event) => event.dataTransfer.setData("text/proj-idx", String(project.__index));
+    row.ondragover = (event) => {
+      event.preventDefault();
+      row.style.outline = "1.5px dashed var(--accent)";
+    };
+    row.ondragleave = () => { row.style.outline = ""; };
+    row.ondrop = (event) => {
+      event.preventDefault();
+      row.style.outline = "";
+      const conversationId = event.dataTransfer.getData("text/conv-id");
+      if (conversationId) {
+        const conversation = state.conversations.find((item) => item.id === conversationId);
+        if (conversation) {
+          conversation.projectId = project.id;
+          chatAction("move", { conversationId, projectId: project.id });
+          renderTopbar();
+          renderSidebar();
+        }
+        return;
+      }
+      const fromIndex = Number(event.dataTransfer.getData("text/proj-idx"));
+      if (Number.isInteger(fromIndex) && fromIndex !== project.__index) {
+        state.projectSortMode = "manual";
+        const [moved] = state.projects.splice(fromIndex, 1);
+        state.projects.splice(project.__index, 0, moved);
+        renderSidebar();
+      }
+    };
+    row.onclick = () => openProject(project);
+    projects.appendChild(row);
+  }
+  refreshTooltips(pinned);
+  refreshTooltips(recent);
+  refreshTooltips(projects);
+}
+
+function renderTopbar() {
+  const conversation = activeConv();
+  if (!conversation) return;
+  const project = state.projects.find((item) => item.id === conversation.projectId);
+  $("convTitle").textContent = conversation.title || t("newChat");
+  $("convProjectPill").textContent = project ? project.name : t("noProject");
+  const metrics = conversation.metrics || {};
+  $("metricSpeed").textContent = `TTFT ${metrics.ttft || "0.0s"} · ${metrics.tps || "0 token/s"}`;
+  $("metricCache").textContent = `${metrics.totalTok || "0 tok"} · ${t("cacheHit")} ${metrics.cache || "0%"}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rendering: messages                                                        */
+/* -------------------------------------------------------------------------- */
+
+function renderMarkdown(markdown) {
+  const source = String(markdown ?? "");
+  const blocks = source.split(/```(\w*)\n([\s\S]*?)```/g);
+  let html = "";
+  for (let i = 0; i < blocks.length; i += 3) {
+    const text = blocks[i] || "";
+    const lines = text.split("\n");
+    let inList = false;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        if (inList) { html += "</ul>"; inList = false; }
+        continue;
+      }
+      const inline = escapeHtml(line)
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+      if (line.startsWith("### ")) {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += `<h3>${inline.slice(4)}</h3>`;
+      } else if (line.startsWith("- ")) {
+        if (!inList) { html += "<ul>"; inList = true; }
+        html += `<li>${inline.slice(2)}</li>`;
+      } else {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += `<p>${inline}</p>`;
+      }
+    }
+    if (inList) html += "</ul>";
+    if (i + 2 < blocks.length) {
+      const lang = escapeHtml(blocks[i + 1] || "code");
+      const code = escapeHtml(blocks[i + 2].replace(/\s+$/, ""));
+      html += `
+        <div class="code-box">
+          <div class="code-head"><span>${lang}</span><button class="code-copy" type="button" data-tt-key="copyCode">${t("copy")}</button></div>
+          <pre class="code-body"><code>${code}</code></pre>
+        </div>`;
+    }
+  }
+  return html;
+}
+
+function renderUserContent(turn) {
+  let html = escapeHtml(turn.user || "").replace(/\n/g, "<br>");
+  if (Array.isArray(turn.images) && turn.images.length) {
+    html += `<div class="msg-images">${turn.images.map((image) => {
+      const url = typeof image === "string" ? image : image.url || "";
+      return url ? `<img src="${escapeAttr(url)}" alt="" />` : "";
+    }).join("")}</div>`;
+  }
+  return html;
+}
+
+function filesSummaryHtml(files) {
+  if (!files.length) return "";
+  const additions = files.reduce((sum, file) => sum + (Number(file.additions) || 0), 0);
+  const deletions = files.reduce((sum, file) => sum + (Number(file.deletions) || 0), 0);
+  return `
+    <div class="files-changed-card">
+      <div class="files-changed-head" role="button" tabindex="0">
+        <span class="files-changed-label">
+          <span class="files-count">${t("filesChanged", { count: files.length })}</span>
+          <span class="files-add">+${additions}</span>
+          <span class="files-del">-${deletions}</span>
+          <span class="files-chevron">›</span>
+        </span>
+        <button class="review-link" type="button" data-tt-key="reviewChanges">${t("review")}</button>
+      </div>
+      <div class="files-changed-list" hidden>
+        ${files.map((file) => `
+          <button class="files-changed-row" type="button" data-file="${escapeAttr(file.path)}">
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(file.path)}</span>
+            <span class="file-stats"><span class="files-add">+${Number(file.additions) || 0}</span><span class="files-del">-${Number(file.deletions) || 0}</span></span>
+          </button>`).join("")}
+      </div>
+    </div>`;
+}
+
+function isAbsoluteLocalPath(value) {
+  const path = String(value || "").trim();
+  return /^[A-Za-z]:[\\/]/.test(path) || /^\\\\/.test(path) || path.startsWith("/");
+}
+
+function projectForConversation(conversation) {
+  if (!conversation) return null;
+  return state.projects.find((project) =>
+    project.id === conversation.projectId || project.path === conversation.projectPath
+  ) || null;
+}
+
+function absoluteFilePath(filePath, conversation = activeConv()) {
+  const rawPath = String(filePath || "").trim();
+  if (!rawPath || isAbsoluteLocalPath(rawPath)) return rawPath;
+  const project = projectForConversation(conversation);
+  const root = String(project?.path || conversation?.cwd || conversation?.projectPath || "").trim();
+  if (!root) return rawPath;
+  const separator = root.includes("\\") || /^[A-Za-z]:/.test(root) ? "\\" : "/";
+  const normalizedRoot = separator === "\\" ? root.replace(/\//g, "\\") : root.replace(/\\/g, "/");
+  const relative = rawPath.replace(/^[\\/]+/, "").replace(/[\\/]+/g, separator);
+  return `${normalizedRoot.replace(/[\\/]+$/, "")}${separator}${relative}`;
+}
+
+function extractSelectedDirectory(payload) {
+  if (typeof payload === "string") return payload.trim();
+  if (!payload || typeof payload !== "object") return "";
+  const candidates = [
+    payload.path,
+    payload.folder,
+    payload.directory,
+    payload.selectedPath,
+    payload.selected_path,
+    payload.selected,
+    payload.folderPath,
+    payload.directoryPath,
+    payload.value,
+    payload.data?.path,
+    payload.data?.folder,
+    payload.data?.directory,
+    payload.result?.path,
+    payload.result?.folder
+  ];
+  return String(candidates.find((value) => typeof value === "string" && value.trim()) || "").trim();
+}
+
+async function browseProjectDirectory() {
+  const input = $("inpProjPath");
+  if (!input) return;
+  const current = input.value.trim();
+  try {
+    const payload = await API.request("/api/dialog/folder", {
+      method: "POST",
+      timeout: 120000,
+      body: {
+        path: current,
+        initialPath: current,
+        defaultPath: current,
+        title: t("chooseDirectory")
+      }
+    });
+    if (payload?.cancelled || payload?.canceled) return;
+    const picked = extractSelectedDirectory(payload);
+    if (!picked) return;
+    input.value = picked;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    showToast(t("pathSelected"), "success", 1400);
+  } catch (error) {
+    showToast(t("directoryPickFailed", { message: error?.message || String(error) }), "danger", 2400);
+  }
+}
+
+async function runFileLocationAction(action, absolutePath) {
+  if (!absolutePath) return;
+  try {
+    await API.request(`/api/files/${action}`, {
+      method: "POST",
+      timeout: 5000,
+      body: {
+        path: absolutePath,
+        filePath: absolutePath,
+        absolutePath
+      }
+    });
+  } catch (error) {
+    showToast(t("fileActionFailed", { message: error?.message || String(error) }), "danger", 2200);
+  }
+}
+
+function openFileContextMenu(filePath, clientX, clientY, conversation = activeConv()) {
+  const menu = $("fileCtxMenu");
+  if (!menu) return;
+  const absolutePath = absoluteFilePath(filePath, conversation);
+  const convMenu = $("convCtxMenu");
+  if (convMenu) convMenu.hidden = true;
+  closePopovers();
+  menu.innerHTML = `
+    <div class="ctx-menu-path" title="${escapeAttr(absolutePath)}">${escapeHtml(absolutePath)}</div>
+    <div class="ctx-menu-sep"></div>
+    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="reveal"><span>${t("revealFile")}</span></button>
+    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="open"><span>${t("openFileLocally")}</span></button>
+    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="copy"><span>${t("copyAbsolutePath")}</span></button>`;
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
+  menu.querySelectorAll("[data-file-act]").forEach((button) => {
+    button.onclick = async () => {
+      const action = button.dataset.fileAct;
+      menu.hidden = true;
+      if (action === "copy") {
+        const copied = await copyText(absolutePath);
+        showToast(copied ? t("pathCopied") : t("fileActionFailed", { message: "clipboard" }), copied ? "success" : "danger", 1500);
+      } else {
+        await runFileLocationAction(action, absolutePath);
+      }
+    };
+  });
+  menu.querySelector("[role='menuitem']")?.focus({ preventScroll: true });
+}
+
+function renderMessages() {
+  const inner = $("messagesInner");
+  const dots = $("nodeDots");
+  const conversation = activeConv();
+  if (!inner || !dots || !conversation) return;
+  inner.innerHTML = "";
+  dots.innerHTML = "";
+
+  if (!conversation.turns.length) {
+    inner.innerHTML = `
+      <div class="chat-empty">
+        <div>${t("emptyConversation")}</div>
+      </div>`;
+    return;
+  }
+
+  let dotPreview = $("nodeDotPreview");
+  if (!dotPreview) {
+    dotPreview = document.createElement("div");
+    dotPreview.id = "nodeDotPreview";
+    dotPreview.className = "node-dot-preview";
+    dotPreview.hidden = true;
+    document.body.appendChild(dotPreview);
+  }
+  const totalTurns = conversation.turns.length;
+
+  conversation.turns.forEach((turn, index) => {
+    const dot = document.createElement("span");
+    dot.className = `node-dot${index === totalTurns - 1 ? " active" : ""}`;
+    dot.onmouseenter = () => {
+      const rect = dot.getBoundingClientRect();
+      const userText = String(turn.user || turn.anchor || "").replace(/\s+/g, " ").trim();
+      const replyPlain = String(turn.reply || "").replace(/[#*`>_~[\]()]/g, " ").replace(/\s+/g, " ").trim();
+      const counter = state.language === "en" ? `${index + 1} of ${totalTurns}` : `${index + 1} / ${totalTurns}`;
+      const timeText = turn.time || turn.timestampLabel || turn.duration || "";
+      dotPreview.innerHTML = `
+        <div class="node-preview-user">${escapeHtml(userText || (state.language === "en" ? "(Empty message)" : "（空消息）"))}</div>
+        ${replyPlain ? `<div class="node-preview-reply">${escapeHtml(replyPlain)}</div>` : ""}
+        <div class="node-preview-foot">
+          <span>${escapeHtml(counter)}</span>
+          <span>${escapeHtml(timeText)}</span>
+        </div>`;
+      dotPreview.hidden = false;
+      const cardH = dotPreview.offsetHeight || 96;
+      const top = Math.max(12, Math.min(window.innerHeight - cardH - 12, rect.top + rect.height / 2 - cardH / 2));
+      dotPreview.style.left = `${rect.right + 12}px`;
+      dotPreview.style.top = `${top}px`;
+    };
+    dot.onmouseleave = () => {
+      dotPreview.hidden = true;
+    };
+    dot.onclick = () => {
+      dotPreview.hidden = true;
+      dots.querySelectorAll(".node-dot").forEach((el, i) => el.classList.toggle("active", i === index));
+      document.getElementById(`turn-${turn.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+    dots.appendChild(dot);
+
+    const section = document.createElement("section");
+    section.id = `turn-${turn.id}`;
+    section.className = "turn-block";
+    const files = normalizeFiles(turn.files || []);
+    const thinking = turn.thinking || "";
+    const tools = normalizeTools(turn.tools || []);
+    const reply = turn.pending && !turn.reply ? `<p style="color:var(--muted)">${t("running")}</p>` : renderMarkdown(turn.reply || "");
+    section.innerHTML = `
+      <div class="turn-anchor">
+        <span class="turn-anchor-title">${escapeHtml(turn.anchor || t("taskAnchor", { title: String(turn.user || "").slice(0, 32) }))}</span>
+        <span class="turn-duration">${escapeHtml(turn.duration || "")}</span>
+      </div>
+      <div class="msg-user">${renderUserContent(turn)}</div>
+      <div class="msg-assistant">
+        ${thinking || tools.length ? `
+          <div class="thinking-card">
+            <button class="thinking-head" type="button">
+              <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-4 12.7V19h8v-3.3A7 7 0 0 0 12 3z"/><path d="M9 22h6"/></svg>
+              <span>${t("thought")} · ${escapeHtml(turn.duration || "")}</span>
+              <span style="margin-left:auto;color:var(--muted-dim)">›</span>
+            </button>
+            <div class="thinking-body" hidden>${escapeHtml(thinking)}${tools.length ? "\n" + tools.map((tl) => `· ${escapeHtml(tl.cmd)} (${escapeHtml(tl.time || "")})`).join("\n") : ""}</div>
+          </div>` : ""}
+        <div class="msg-text">${reply}</div>
+        ${filesSummaryHtml(files)}
+        <div class="msg-actions" style="margin-top:4px">
+          <button class="msg-act-btn" type="button" data-mact="copy" data-tt-key="copyReply">
+            <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+          <button class="msg-act-btn" type="button" data-mact="quote" data-tt-key="quoteReply">
+            <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          </button>
+          <button class="msg-act-btn" type="button" data-mact="fork" data-tt-key="forkReply">
+            <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M6 7.5v2c0 2 1.5 3.5 3.5 3.5H12M18 7.5v2c0 2-1.5 3.5-3.5 3.5H12V16"/></svg>
+          </button>
+        </div>
+      </div>`;
+
+    const thinkingHead = section.querySelector(".thinking-head");
+    const thinkingBody = section.querySelector(".thinking-body");
+    if (thinkingHead && thinkingBody) {
+      thinkingHead.onclick = () => { thinkingBody.hidden = !thinkingBody.hidden; };
+    }
+    section.querySelectorAll(".tool-card").forEach((button) => {
+      const output = button.parentElement.querySelector(".tool-output");
+      if (output) button.onclick = () => { output.hidden = !output.hidden; };
+    });
+    section.querySelectorAll(".code-copy").forEach((button) => {
+      button.onclick = async () => {
+        const code = button.closest(".code-box")?.querySelector("code")?.textContent || "";
+        await copyText(code);
+        showToast(t("copied"), "success", 1200);
+        const previous = button.textContent;
+        button.textContent = t("copied");
+        setTimeout(() => { button.textContent = previous || t("copy"); }, 1200);
+      };
+    });
+    const card = section.querySelector(".files-changed-card");
+    const list = section.querySelector(".files-changed-list");
+    const head = section.querySelector(".files-changed-head");
+    if (card && list && head) {
+      const toggle = () => {
+        card.classList.toggle("open");
+        list.hidden = !card.classList.contains("open");
+      };
+      head.addEventListener("click", (event) => {
+        if (event.target.closest(".review-link")) return;
+        toggle();
+      });
+      head.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); }
+      });
+      head.querySelector(".review-link").onclick = (event) => {
+        event.stopPropagation();
+        openReview(conversation, files);
+      };
+      section.querySelectorAll(".files-changed-row").forEach((row) => {
+        row.onclick = () => openReview(conversation, files, row.dataset.file);
+        row.oncontextmenu = (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openFileContextMenu(row.dataset.file, event.clientX, event.clientY, conversation);
+        };
+      });
+      card.oncontextmenu = (event) => {
+        const targetPath = event.target.closest(".files-changed-row")?.dataset.file || files[0]?.path;
+        if (!targetPath) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openFileContextMenu(targetPath, event.clientX, event.clientY, conversation);
+      };
+    }
+    section.querySelector('[data-mact="copy"]').onclick = async () => {
+      await copyText(turn.reply || "");
+      showToast(t("copied"), "success", 1400);
+    };
+    section.querySelector('[data-mact="quote"]').onclick = () => {
+      const input = $("composerInput");
+      const firstLine = String(turn.reply || "").split("\n").find(Boolean) || "";
+      input.value = `> ${firstLine.replace(/^#+\s*/, "")}\n\n${input.value}`;
+      input.focus();
+      showToast(t("quoted"), "info", 1400);
+    };
+    section.querySelector('[data-mact="fork"]').onclick = () => forkConversation(conversation, index);
+    inner.appendChild(section);
+  });
+  refreshTooltips(inner);
+}
+
+function openReview(conversation, files, path) {
+  const normalized = normalizeFiles(files || []);
+  state.reviewFiles = { conversationId: conversation.id, files: normalized };
+  state.activeFilePath = path || normalized[0]?.path || null;
+  $("app").classList.remove("right-collapsed");
+  renderRightPanel();
+  if (state.activeFilePath) showToast(t("fileChanged", { path: state.activeFilePath }), "info", 1300);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rendering: queue, composer popovers                                        */
+/* -------------------------------------------------------------------------- */
+
+function renderQueue() {
+  const bar = $("queueBar");
+  const conversation = activeConv();
+  if (!bar || !conversation) return;
+  const items = state.queue
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => item.conversationId === conversation.id);
+  bar.hidden = items.length === 0;
+  bar.innerHTML = "";
+  items.forEach(({ item, index }, displayIndex) => {
+    const row = document.createElement("div");
+    row.className = "queue-item";
+    row.innerHTML = `
+      <span class="queue-badge">${t("queuedBadge", { number: displayIndex + 1 })}</span>
+      <span class="queue-text">${escapeHtml(item.text)}</span>
+      <span class="queue-actions">
+        <button class="queue-btn steer" type="button" data-qact="steer" data-tt-key="queueSteer">${t("queueSteer")}</button>
+        <button class="queue-btn" type="button" data-qact="edit" data-tt-key="queueEdit">${t("queueEdit")}</button>
+        <span class="queue-updown">
+          <button class="queue-btn icon-only" type="button" data-qact="up" data-tt-key="queueUp">↑</button>
+          <button class="queue-btn icon-only" type="button" data-qact="down" data-tt-key="queueDown">↓</button>
+        </span>
+        <button class="queue-btn" type="button" data-qact="delete" data-tt-key="queueDelete">${t("queueDelete")}</button>
+      </span>`;
+    row.querySelector('[data-qact="steer"]').onclick = () => steerQueueItem(index);
+    row.querySelector('[data-qact="edit"]').onclick = () => {
+      const [item] = state.queue.splice(index, 1);
+      $("composerInput").value = item.text;
+      $("composerInput").focus();
+      renderQueue();
+    };
+    row.querySelector('[data-qact="up"]').onclick = () => moveQueueItem(index, -1);
+    row.querySelector('[data-qact="down"]').onclick = () => moveQueueItem(index, 1);
+    row.querySelector('[data-qact="delete"]').onclick = () => {
+      state.queue.splice(index, 1);
+      renderQueue();
+    };
+    bar.appendChild(row);
+  });
+  refreshTooltips(bar);
+}
+
+function moveQueueItem(index, delta) {
+  const item = state.queue[index];
+  if (!item) return;
+  const siblings = state.queue
+    .map((entry, entryIndex) => ({ entry, entryIndex }))
+    .filter(({ entry }) => entry.conversationId === item.conversationId);
+  const position = siblings.findIndex(({ entryIndex }) => entryIndex === index);
+  const target = siblings[position + delta];
+  if (!target) return;
+  state.queue[index] = target.entry;
+  state.queue[target.entryIndex] = item;
+  renderQueue();
+}
+
+async function steerQueueItem(index) {
+  const item = state.queue[index];
+  if (!item) return;
+  state.queue.splice(index, 1);
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId) || activeConv();
+  if (state.backendOnline) {
+    renderQueue();
+    try {
+      await sendSteer(conversation, item.text, item.attachments || []);
+      showToast(t("steered"), "success", 1400);
+    } catch (error) {
+      state.queue.splice(Math.min(index, state.queue.length), 0, item);
+      renderQueue();
+      showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+    }
+    return;
+  }
+  if (conversation.running) {
+    conversation.runToken = (conversation.runToken || 0) + 1;
+    conversation.running = false;
+    const last = conversation.turns[conversation.turns.length - 1];
+    if (last?.pending) {
+      last.pending = false;
+      if (!last.reply) last.reply = t("interrupted");
+    }
+  }
+  dispatchTurn(conversation, item.text, item.attachments || []);
+  renderAll();
+  showToast(t("steered"), "success", 1400);
+}
+
+function renderSkills() {
+  const chips = $("skillsChips");
+  const wand = $("btnSkillsWand");
+  const badge = $("wandBadge");
+  if (!chips || !wand || !badge) return;
+  const count = state.selectedSkills.length;
+  wand.classList.toggle("has-skills", count > 0);
+  badge.hidden = count === 0;
+  badge.textContent = String(count);
+  $("btnWorktreeToggle").classList.toggle("active", Boolean(state.worktreeEnabled));
+
+  chips.hidden = count === 0 && !state.worktreeEnabled;
+  chips.innerHTML = "";
+  if (state.worktreeEnabled) {
+    const chip = document.createElement("span");
+    chip.className = "skill-chip";
+    chip.style.background = "var(--sunken)";
+    chip.style.color = "var(--ink)";
+    chip.innerHTML = `<span>⎇ ${t("gitWorktree")}</span><button type="button" data-tt-key="remove" aria-label="${escapeAttr(t("remove"))}">×</button>`;
+    chip.querySelector("button").onclick = () => {
+      state.worktreeEnabled = false;
+      scheduleSettingsSave();
+      renderSkills();
+      renderAddMenu();
+    };
+    chips.appendChild(chip);
+  }
+  for (const skillId of state.selectedSkills) {
+    const chip = document.createElement("span");
+    chip.className = "skill-chip";
+    chip.innerHTML = `<span>${escapeHtml(skillId)}</span><button type="button" data-tt-key="remove" aria-label="${escapeAttr(t("removeSkill"))}">×</button>`;
+    chip.querySelector("button").onclick = () => {
+      state.selectedSkills = state.selectedSkills.filter((item) => item !== skillId);
+      renderSkills();
+    };
+    chips.appendChild(chip);
+  }
+
+  const popover = $("skillsPopover");
+  if (!popover) return;
+  const query = (state.skillsSearchQuery || "").trim().toLowerCase();
+  const filtered = state.allSkills.filter((skill) => {
+    if (!query) return true;
+    return `${skill.id || ""} ${skill.desc || ""}`.toLowerCase().includes(query);
+  });
+  popover.innerHTML = `
+    <div class="skills-pop-head">
+      <span class="skills-pop-title">Skills${count > 0 ? ` · ${count}` : ""}</span>
+      ${count > 0 ? `<button type="button" class="skills-pop-clear" id="btnClearSkills">${t("clear") || "清空"}</button>` : ""}
+    </div>
+    <div class="skills-pop-search-wrap">
+      <input id="skillsSearchInput" class="skills-pop-search" type="text" placeholder="${escapeAttr(t("search") || "搜索技能...")}" value="${escapeAttr(state.skillsSearchQuery || "")}" autocomplete="off" />
+    </div>
+    <div class="skills-pop-list" id="skillsPopList"></div>`;
+  const clearBtn = popover.querySelector("#btnClearSkills");
+  if (clearBtn) {
+    clearBtn.onclick = (event) => {
+      event.stopPropagation();
+      state.selectedSkills = [];
+      renderSkills();
+    };
+  }
+  const searchInput = popover.querySelector("#skillsSearchInput");
+  if (searchInput) {
+    searchInput.onclick = (event) => event.stopPropagation();
+    searchInput.oninput = (event) => {
+      state.skillsSearchQuery = event.target.value;
+      const pos = event.target.selectionStart || 0;
+      renderSkills();
+      const nextInput = $("skillsSearchInput");
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.setSelectionRange(pos, pos);
+      }
+    };
+  }
+  const list = popover.querySelector("#skillsPopList");
+  if (!filtered.length) {
+    list.innerHTML = `<div class="skills-pop-empty">${t("noSkills")}</div>`;
+  } else {
+    for (const skill of filtered) {
+      const selected = state.selectedSkills.includes(skill.id);
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `skills-pop-item${selected ? " selected" : ""}`;
+      row.innerHTML = `
+        <span class="skills-pop-meta">
+          <span class="skills-pop-name">${escapeHtml(skill.id)}</span>
+          ${skill.desc ? `<span class="skills-pop-desc">${escapeHtml(skill.desc)}</span>` : ""}
+        </span>
+        <span class="skills-pop-check">${selected ? "✓" : ""}</span>`;
+      row.onclick = (event) => {
+        event.stopPropagation();
+        if (selected) {
+          state.selectedSkills = state.selectedSkills.filter((item) => item !== skill.id);
+        } else {
+          state.selectedSkills.push(skill.id);
+        }
+        renderSkills();
+      };
+      list.appendChild(row);
+    }
+  }
+}
+
+function renderContextPopover() {
+  const popover = $("ctxPopover");
+  const hoverTip = $("ctxHoverTip");
+  const conversation = activeConv();
+  if (!conversation) return;
+  const ctxPct = Number(conversation.contextPct) || 0;
+  const cacheHit = Number(conversation.cacheHit) || 0;
+  if (hoverTip) {
+    hoverTip.innerHTML = `
+      <div class="ctx-tip-row"><span>${t("ctxWindow")}</span><span class="ctx-tip-val">${ctxPct}%</span></div>
+      <div class="ctx-tip-row"><span>${t("ctxCache")}</span><span class="ctx-tip-val">${cacheHit}%</span></div>`;
+  }
+  if (!popover) return;
+  const breakdown = Array.isArray(conversation.contextBreakdown) && conversation.contextBreakdown.length
+    ? conversation.contextBreakdown
+    : DEFAULT_CONTEXT_BREAKDOWN;
+  const labelMap = {
+    "消息": "ctxMessages",
+    "工具": "ctxTools",
+    "系统提示词": "ctxSystem",
+    "技能": "ctxSkills",
+    "记忆 (memlog)": "ctxMemory",
+    "其他": "ctxOther"
+  };
+  popover.innerHTML = `
+    <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600">
+      <span>${t("ctxWindow")}</span><span>${ctxPct}%</span>
+    </div>
+    <div class="ctx-bar">${breakdown.map((part) => `<div style="width:${Number(part.pct) || 0}%;background:${escapeAttr(part.color || "#888")}"></div>`).join("")}</div>
+    ${breakdown.map((part) => `
+      <div class="ctx-row">
+        <span><i class="ctx-dot" style="background:${escapeAttr(part.color || "#888")}"></i>${escapeHtml(t(labelMap[part.label] || part.label))}</span>
+        <span style="font-family:var(--mono)">${(Number(part.pct) || 0).toFixed(1)}%</span>
+      </div>`).join("")}
+    <div class="ctx-row" style="border-top:1px solid var(--hairline);margin-top:6px;padding-top:6px;color:var(--ink)">
+      <span>${t("ctxCache")}</span><span style="font-family:var(--mono);font-weight:600">${cacheHit}%</span>
+    </div>`;
+}
+
+function renderRightPanel() {
+  const body = $("rightBody");
+  if (!body) return;
+  const conversation = activeConv();
+  const files = activeFiles();
+  const activeFile = files.find((file) => file.path === state.activeFilePath) || files[0];
+  body.innerHTML = `<div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">${t("changedFiles")}</div>`;
+  if (!files.length) {
+    body.innerHTML += `<div class="right-empty">${t("noFiles")}</div>`;
+    return;
+  }
+  for (const file of files) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `nav-item${file.path === activeFile?.path ? " active" : ""}`;
+    button.style.fontFamily = "var(--mono)";
+    button.style.fontSize = "12px";
+    button.innerHTML = `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(file.path)}</span><span class="file-stats"><span class="files-add">+${Number(file.additions) || 0}</span><span class="files-del">-${Number(file.deletions) || 0}</span></span>`;
+    button.onclick = () => {
+      state.activeFilePath = file.path;
+      renderRightPanel();
+    };
+    button.oncontextmenu = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openFileContextMenu(file.path, event.clientX, event.clientY, conversation);
+    };
+    body.appendChild(button);
+  }
+  const diffEl = document.createElement("div");
+  diffEl.className = "diff-block";
+  if (!activeFile?.diff) {
+    diffEl.style.color = "var(--muted-dim)";
+    diffEl.textContent = t("noDiff");
+  } else {
+    diffEl.innerHTML = String(activeFile.diff).split("\n").map((line) => {
+      const safe = escapeHtml(line);
+      if (line.startsWith("+") && !line.startsWith("+++")) return `<span class="diff-add">${safe}</span>`;
+      if (line.startsWith("-") && !line.startsWith("---")) return `<span class="diff-del">${safe}</span>`;
+      return safe;
+    }).join("\n");
+  }
+  body.appendChild(diffEl);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rendering: composer menus                                                  */
+/* -------------------------------------------------------------------------- */
+
+function renderAddMenu() {
+  const popover = $("addPopover");
+  if (!popover) return;
+  popover.innerHTML = `
+    <button class="nav-item" id="actAttachImage" type="button"><span>${t("addImage")}</span></button>
+    <div class="nav-item" style="cursor:default">
+      <span>${t("worktreeOn")}</span>
+      <span id="worktreeSwitchSlot"></span>
+    </div>`;
+  $("actAttachImage").onclick = () => {
+    popover.hidden = true;
+    $("imageFileInput").click();
+  };
+  $("worktreeSwitchSlot").appendChild(createSwitch(state.worktreeEnabled, (value) => {
+    state.worktreeEnabled = value;
+    scheduleSettingsSave();
+    renderSkills();
+  }));
+}
+
+function renderAuthMenu() {
+  const popover = $("authPopover");
+  if (!popover) return;
+  const labels = authModeLabels();
+  const descriptions = [t("authAlwaysDesc"), t("authAskDesc"), t("authPlanDesc")];
+  popover.innerHTML = `<div style="font-size:11.5px;font-weight:600;color:var(--muted);padding:2px 6px 6px">${t("authModeTitle")}</div>`;
+  labels.forEach((label, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "nav-item";
+    button.innerHTML = `
+      <span>
+        <div style="font-weight:500;font-size:13px">${escapeHtml(label)}</div>
+        <div style="font-size:11px;color:var(--muted)">${escapeHtml(descriptions[index] || "")}</div>
+      </span>
+      <span style="color:var(--accent);font-weight:600">${index === state.authModeIndex ? "✓" : ""}</span>`;
+    button.onclick = () => {
+      state.authModeIndex = index;
+      $("authModeLabel").textContent = label;
+      scheduleSettingsSave();
+      popover.hidden = true;
+      renderAuthMenu();
+    };
+    popover.appendChild(button);
+  });
+}
+
+function effortLabel(value) {
+  const map = {
+    "off": t("thinkingOff"),
+    "low": t("thinkingLow"),
+    "medium": t("thinkingMedium"),
+    "high": t("thinkingHigh"),
+    "ultra": t("thinkingUltra"),
+    "低": t("thinkingLow"),
+    "中": t("thinkingMedium"),
+    "高": t("thinkingHigh"),
+    "极高": t("thinkingUltra")
+  };
+  return map[value] || value;
+}
+
+function renderModelMenu() {
+  const popover = $("modelPopover");
+  if (!popover) return;
+  const model = state.models[state.modelIndex] || state.models[0];
+  if (!model) return;
+  const efforts = Array.isArray(model.efforts) ? model.efforts : [];
+  const labelText = efforts.length ? `${model.id} · ${effortLabel(efforts[model.effortIdx] || efforts[0])}` : model.id;
+  $("modelLabel").textContent = labelText;
+  popover.innerHTML = `<div style="font-size:11.5px;font-weight:600;color:var(--muted);padding:2px 6px 6px">${t("chooseModel")}</div>`;
+  const list = document.createElement("div");
+  list.style.maxHeight = "190px";
+  list.style.overflowY = "auto";
+  state.models.forEach((entry, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "nav-item";
+    button.innerHTML = `
+      <span style="min-width:0;display:flex;align-items:center;gap:6px">
+        <span style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(entry.name || entry.id)}</span>
+        ${entry.nativeThink ? `<span class="inline-badge">${t("nativeThinking")}</span>` : ""}
+      </span>
+      <span style="color:var(--accent);font-weight:600">${index === state.modelIndex ? "✓" : ""}</span>`;
+    button.onclick = () => {
+      state.modelIndex = index;
+      renderModelMenu();
+    };
+    list.appendChild(button);
+  });
+  popover.appendChild(list);
+  const effortBox = document.createElement("div");
+  effortBox.className = "effort-box";
+  if (efforts.length) {
+    effortBox.innerHTML = `
+      <div style="display:flex;justify-content:space-between;font-size:12px">
+        <span style="color:var(--muted)">${t("thinkingLevel")}</span>
+        <span id="effortCurLabel" style="font-weight:600;color:var(--accent)">${escapeHtml(effortLabel(efforts[model.effortIdx] || efforts[0]))}</span>
+      </div>
+      <input class="effort-slider" type="range" min="0" max="${efforts.length - 1}" step="1" value="${Math.min(model.effortIdx, efforts.length - 1)}" />
+      <div class="effort-labels">${efforts.map((effort) => `<span>${escapeHtml(effortLabel(effort))}</span>`).join("")}</div>`;
+    effortBox.querySelector("input").oninput = (event) => {
+      model.effortIdx = Number(event.target.value);
+      const lbl = effortLabel(efforts[model.effortIdx] || efforts[0]);
+      const curLbl = effortBox.querySelector("#effortCurLabel");
+      if (curLbl) curLbl.textContent = lbl;
+      $("modelLabel").textContent = `${model.id} · ${lbl}`;
+    };
+  } else {
+    effortBox.innerHTML = `<div style="font-size:11.5px;color:var(--muted-dim);text-align:center">${t("noThinking")}</div>`;
+  }
+  popover.appendChild(effortBox);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Settings                                                                   */
+/* -------------------------------------------------------------------------- */
+
+function createCustomSelect(options, currentValue, onChange) {
+  const wrap = document.createElement("div");
+  wrap.className = "ui-select";
+  const current = options.find((option) => option.value === currentValue) || options[0];
+  wrap.innerHTML = `
+    <button type="button" class="ui-select-trigger">
+      <span>${escapeHtml(current?.label || "")}</span>
+      <svg class="icon" style="width:14px;height:14px;color:var(--muted)" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div class="ui-select-menu" hidden></div>`;
+  const trigger = wrap.querySelector(".ui-select-trigger");
+  const menu = wrap.querySelector(".ui-select-menu");
+  options.forEach((option) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `ui-select-opt${option.value === currentValue ? " selected" : ""}`;
+    item.innerHTML = `<span>${escapeHtml(option.label)}</span><span>${option.value === currentValue ? "✓" : ""}</span>`;
+    item.onclick = (event) => {
+      event.stopPropagation();
+      menu.hidden = true;
+      onChange(option.value);
+    };
+    menu.appendChild(item);
+  });
+  trigger.onclick = (event) => {
+    event.stopPropagation();
+    $$(".ui-select-menu").forEach((other) => { if (other !== menu) other.hidden = true; });
+    menu.hidden = !menu.hidden;
+  };
+  return wrap;
+}
+
+function createSwitch(checked, onChange) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `ui-switch${checked ? " on" : ""}`;
+  button.setAttribute("role", "switch");
+  button.setAttribute("aria-checked", String(Boolean(checked)));
+  button.onclick = () => {
+    const next = !button.classList.contains("on");
+    button.classList.toggle("on", next);
+    button.setAttribute("aria-checked", String(next));
+    onChange(next);
+  };
+  return button;
+}
+
+function renderSettingsBadgeLine() {
+  const badge = $("settingsApiBadge");
+  if (!badge) return;
+  badge.textContent = state.backendOnline ? t("apiBadge") : t("localBadge");
+}
+
+function renderSettingsPane() {
+  const pane = $("settingsPane");
+  if (!pane) return;
+  $$("[data-stab]").forEach((button) => button.classList.toggle("active", button.dataset.stab === state.activeSettingTab));
+  renderSettingsBadgeLine();
+
+  if (state.activeSettingTab === "models") {
+    pane.innerHTML = `
+      <div class="settings-section-title">${t("addModel")}</div>
+      <div class="form-panel">
+        <div class="form-grid">
+          <label class="form-field"><span>${t("provider")}</span><input id="mProvider" class="text-input" placeholder="openai" /></label>
+          <label class="form-field"><span>${t("modelId")}</span><input id="mId" class="text-input" style="font-family:var(--mono)" placeholder="gpt-5.4" /></label>
+          <label class="form-field"><span>${t("displayName")}</span><input id="mName" class="text-input" placeholder="GPT-5.4" /></label>
+          <label class="form-field"><span>${t("baseUrl")}</span><input id="mBaseUrl" class="text-input" style="font-family:var(--mono)" placeholder="https://api.openai.com/v1" /></label>
+          <label class="form-field"><span>${t("apiKey")}</span><input id="mApiKey" class="text-input" type="password" placeholder="sk-…" /></label>
+          <div class="form-field"><span>${t("apiType")}</span><div id="mApiSlot"></div></div>
+          <div class="form-field full">
+            <div class="switch-line">
+              <span style="font-size:12.5px;color:var(--ink);font-weight:500">${t("nativeThinking")}</span>
+              <span id="mThinkSlot"></span>
+              <span class="setting-desc" style="margin:0">${t("nativeThinkingHint")}</span>
+            </div>
+          </div>
+        </div>
+        <div class="form-actions"><button id="btnSaveModel" class="primary-btn" type="button">${t("save")}</button></div>
+      </div>
+      <div class="settings-section-title with-gap">${t("savedModels", { count: state.models.length })}</div>
+      ${state.models.length ? state.models.map((model, index) => `
+        <div class="setting-row">
+          <div style="min-width:0">
+            <div style="display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:12.5px;font-weight:600">
+              <span>${escapeHtml(model.id)}</span>
+              <span style="font-weight:400;color:var(--muted)">· ${escapeHtml(model.provider)}</span>
+              ${model.nativeThink ? `<span class="inline-badge">${t("nativeThinking")}</span>` : ""}
+            </div>
+            <div class="setting-desc mono">${escapeHtml(model.baseUrl || "")}</div>
+            ${model.source ? `<div class="model-source">${escapeHtml(model.source)}</div>` : ""}
+          </div>
+          <button class="queue-btn" style="color:var(--danger)" type="button" data-del-model="${index}">${t("delete")}</button>
+        </div>`).join("") : `<div class="empty-state">${t("noModels")}</div>`}`;
+    $("mApiSlot").appendChild(createCustomSelect([
+      { value: "openai", label: "OpenAI 兼容 / OpenAI compatible" },
+      { value: "anthropic", label: "Anthropic 兼容 / Anthropic compatible" }
+    ], state.newModel.api, (value) => { state.newModel.api = value; }));
+    $("mThinkSlot").appendChild(createSwitch(state.newModel.nativeThink, (value) => { state.newModel.nativeThink = value; }));
+    $("btnSaveModel").onclick = () => {
+      const provider = $("mProvider").value.trim() || "custom";
+      const id = $("mId").value.trim();
+      if (!id) { $("mId").focus(); return; }
+      const model = normalizeModel({
+        id,
+        name: $("mName").value.trim() || `${id} (${provider})`,
+        provider,
+        baseUrl: $("mBaseUrl").value.trim(),
+        apiKey: $("mApiKey").value,
+        api: state.newModel.api,
+        nativeThink: state.newModel.nativeThink,
+        efforts: state.newModel.nativeThink ? ["off", "low", "medium", "high", "ultra"] : [],
+        effortIdx: state.newModel.nativeThink ? 3 : 0,
+        source: "manual"
+      }, state.models.length);
+      state.models.push(model);
+      renderModelMenu();
+      renderSettingsPane();
+      saveModelToServer(model);
+      showToast(t("modelSaved"), "success", 1400);
+    };
+    pane.querySelectorAll("[data-del-model]").forEach((button) => {
+      button.onclick = () => deleteModel(Number(button.dataset.delModel));
+    });
+  } else if (state.activeSettingTab === "extensions") {
+    const sub = state.extSubTab;
+    pane.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;gap:10px">
+        <div class="range-tabs">
+          <button class="range-btn${sub === "mcp" ? " active" : ""}" data-esub="mcp" type="button">${t("mcpTab", { count: state.mcpServers.length })}</button>
+          <button class="range-btn${sub === "extensions" ? " active" : ""}" data-esub="extensions" type="button">${t("extensionsTab", { count: state.extensions.length })}</button>
+          <button class="range-btn${sub === "skills" ? " active" : ""}" data-esub="skills" type="button">${t("skillsTab", { count: state.allSkills.length })}</button>
+        </div>
+        <button id="btnAddExtItem" class="primary-btn" style="padding:6px 12px;font-size:12px" type="button">+ ${t("add")}</button>
+      </div>
+      <div id="extListBody"></div>`;
+    pane.querySelectorAll("[data-esub]").forEach((button) => {
+      button.onclick = () => { state.extSubTab = button.dataset.esub; renderSettingsPane(); };
+    });
+    const listBody = $("extListBody");
+    if (sub === "mcp") {
+      if (state.mcpFormOpen) {
+        const form = document.createElement("div");
+        form.id = "mcpAddForm";
+        form.className = "form-panel";
+        form.innerHTML = `
+          <div class="form-grid">
+            <label class="form-field"><span>${t("serverId")}</span><input id="mcpId" class="text-input" style="font-family:var(--mono)" placeholder="memlog" /></label>
+            <label class="form-field"><span>${t("displayName")}</span><input id="mcpName" class="text-input" placeholder="${escapeAttr(t("displayNamePlaceholder"))}" /></label>
+            <div class="form-field"><span>${t("transport")}</span><div id="mcpTransportSlot"></div></div>
+            <label class="form-field"><span>${t("command")}</span><input id="mcpCommand" class="text-input" style="font-family:var(--mono)" placeholder="memlog" /></label>
+            <label class="form-field full"><span>${t("args")}</span><input id="mcpArgs" class="text-input" style="font-family:var(--mono)" placeholder="${escapeAttr(t("argsPlaceholder"))}" /></label>
+            <label class="form-field full"><span>${t("env")}</span><input id="mcpEnv" class="text-input" style="font-family:var(--mono)" placeholder="${escapeAttr(t("envPlaceholder"))}" /></label>
+          </div>
+          <div class="form-actions">
+            <button class="secondary-btn" id="btnCancelMcp" type="button">${t("cancel")}</button>
+            <button class="primary-btn" id="btnSaveMcp" type="button">${t("save")}</button>
+          </div>`;
+        listBody.appendChild(form);
+        let transport = "stdio";
+        $("mcpTransportSlot").appendChild(createCustomSelect([
+          { value: "stdio", label: "stdio" },
+          { value: "http", label: "http" }
+        ], transport, (value) => { transport = value; }));
+        $("btnCancelMcp").onclick = () => { state.mcpFormOpen = false; renderSettingsPane(); };
+        $("btnSaveMcp").onclick = () => {
+          const id = $("mcpId").value.trim();
+          if (!id) { $("mcpId").focus(); return; }
+          state.mcpServers.push({
+            id,
+            displayName: $("mcpName").value.trim(),
+            transport,
+            command: $("mcpCommand").value.trim(),
+            args: $("mcpArgs").value.trim(),
+            env: $("mcpEnv").value.trim(),
+            tools: 0,
+            enabled: true,
+            testStatus: ""
+          });
+          state.mcpFormOpen = false;
+          scheduleSettingsSave();
+          renderSettingsPane();
+        };
+      }
+      if (!state.mcpServers.length && !state.mcpFormOpen) {
+        listBody.insertAdjacentHTML("beforeend", `<div class="empty-state">${t("noMcp")}</div>`);
+      }
+      state.mcpServers.forEach((server, index) => {
+        const row = document.createElement("div");
+        row.className = "setting-row";
+        const status = server.testStatus === "testing"
+          ? `<span class="mcp-status"><span class="spinner"></span>${t("testing")}</span>`
+          : server.testStatus === "ok"
+            ? `<span class="mcp-status ok">✓ ${escapeHtml(String(server.testLatency || ""))}${server.testLatency ? "ms" : ""}</span>`
+            : server.testStatus === "fail"
+              ? `<span class="mcp-status fail">✕ ${t("testFail")}</span>`
+              : "";
+        row.innerHTML = `
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-family:var(--mono);font-size:13px;font-weight:600">${escapeHtml(server.id)}</span>
+              ${server.displayName ? `<span style="font-size:11.5px;color:var(--muted)">${escapeHtml(server.displayName)}</span>` : ""}
+            </div>
+            <div class="setting-desc" style="font-family:var(--mono)">${t("mcpTools", { count: server.tools || 0, transport: server.transport || "stdio", exposure: state.mcpExposure })}</div>
+          </div>
+          <div class="mcp-row-actions">
+            ${status}
+            <button class="test-btn" type="button" data-test-mcp="${index}" data-tt-key="mcpTest">${t("testConnection")}</button>
+            <span data-toggle="${index}"></span>
+            <button class="queue-btn" type="button" data-del-mcp="${index}">${t("remove")}</button>
+          </div>`;
+        row.querySelector("[data-toggle]").appendChild(createSwitch(server.enabled, (value) => {
+          server.enabled = value;
+          scheduleSettingsSave();
+        }));
+        row.querySelector("[data-test-mcp]").onclick = () => testMcpConnection(index);
+        row.querySelector("[data-del-mcp]").onclick = () => {
+          state.mcpServers.splice(index, 1);
+          scheduleSettingsSave();
+          renderSettingsPane();
+        };
+        listBody.appendChild(row);
+      });
+    } else if (sub === "extensions") {
+      if (state.extFormOpen) {
+        const form = document.createElement("div");
+        form.id = "extAddForm";
+        form.className = "form-panel";
+        form.innerHTML = `
+          <div class="form-grid">
+            <label class="form-field"><span>${t("displayName")}</span><input id="extName" class="text-input" placeholder="my-extension" /></label>
+            <label class="form-field full"><span>${t("extensionPath")}</span>
+              <div class="path-picker">
+                <input id="extPath" class="text-input" style="font-family:var(--mono)" placeholder="C:\\Users\\…\\extensions\\my-extension.ts" />
+                <button class="browse-btn" type="button" data-browse-file="extPath">${t("chooseFile")}</button>
+              </div>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="secondary-btn" id="btnCancelExt" type="button">${t("cancel")}</button>
+            <button class="primary-btn" id="btnSaveExt" type="button">${t("save")}</button>
+          </div>`;
+        listBody.appendChild(form);
+        $("btnCancelExt").onclick = () => { state.extFormOpen = false; renderSettingsPane(); };
+        form.querySelector("[data-browse-file]").onclick = () => choosePath("extPath", false);
+        $("btnSaveExt").onclick = () => {
+          const path = $("extPath").value.trim();
+          if (!path) { $("extPath").focus(); return; }
+          const id = $("extName").value.trim() || path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+          state.extensions.push({ id, path, enabled: true });
+          state.extFormOpen = false;
+          scheduleSettingsSave();
+          renderSettingsPane();
+        };
+      }
+      if (!state.extensions.length && !state.extFormOpen) {
+        listBody.insertAdjacentHTML("beforeend", `<div class="empty-state">${t("noExtensions")}</div>`);
+      }
+      state.extensions.forEach((extension, index) => {
+        const row = document.createElement("div");
+        row.className = "setting-row";
+        row.innerHTML = `
+          <div style="min-width:0;flex:1">
+            <div style="font-family:var(--mono);font-size:13px;font-weight:600">${escapeHtml(extension.id)}</div>
+            <div class="setting-desc" style="font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(extension.path)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <span data-toggle></span>
+            <button class="queue-btn" type="button" data-del-ext="${index}">${t("remove")}</button>
+          </div>`;
+        row.querySelector("[data-toggle]").appendChild(createSwitch(extension.enabled, (value) => {
+          extension.enabled = value;
+          scheduleSettingsSave();
+        }));
+        row.querySelector("[data-del-ext]").onclick = () => {
+          state.extensions.splice(index, 1);
+          scheduleSettingsSave();
+          renderSettingsPane();
+        };
+        listBody.appendChild(row);
+      });
+    } else {
+      if (state.skillFormOpen) {
+        const form = document.createElement("div");
+        form.id = "skillAddForm";
+        form.className = "form-panel";
+        form.innerHTML = `
+          <div class="form-grid">
+            <label class="form-field"><span>${t("displayName")}</span><input id="skillName" class="text-input" placeholder="my-skill" /></label>
+            <label class="form-field full"><span>${t("skillPath")}</span>
+              <div class="path-picker">
+                <input id="skillPath" class="text-input" style="font-family:var(--mono)" placeholder="C:\\Users\\…\\skills\\my-skill" />
+                <button class="browse-btn" type="button" data-browse-dir="skillPath">${t("chooseDirectory")}</button>
+              </div>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="secondary-btn" id="btnCancelSkill" type="button">${t("cancel")}</button>
+            <button class="primary-btn" id="btnSaveSkill" type="button">${t("save")}</button>
+          </div>`;
+        listBody.appendChild(form);
+        $("btnCancelSkill").onclick = () => { state.skillFormOpen = false; renderSettingsPane(); };
+        form.querySelector("[data-browse-dir]").onclick = () => choosePath("skillPath", true);
+        $("btnSaveSkill").onclick = () => {
+          const path = $("skillPath").value.trim();
+          if (!path) { $("skillPath").focus(); return; }
+          const id = $("skillName").value.trim() || path.split(/[\\/]/).filter(Boolean).pop();
+          state.allSkills.push({ id, desc: path, enabled: true });
+          state.skillFormOpen = false;
+          scheduleSettingsSave();
+          renderSettingsPane();
+        };
+      }
+      if (!state.allSkills.length && !state.skillFormOpen) {
+        listBody.insertAdjacentHTML("beforeend", `<div class="empty-state">${t("noSkills")}</div>`);
+      }
+      state.allSkills.forEach((skill) => {
+        const row = document.createElement("div");
+        row.className = "setting-row";
+        row.innerHTML = `
+          <div style="min-width:0;flex:1">
+            <div style="font-family:var(--mono);font-size:13px;font-weight:600">${escapeHtml(skill.id)}</div>
+            <div class="setting-desc">${escapeHtml(skill.desc || "")}</div>
+          </div>
+          <span data-toggle></span>`;
+        row.querySelector("[data-toggle]").appendChild(createSwitch(state.selectedSkills.includes(skill.id), (value) => {
+          if (value && !state.selectedSkills.includes(skill.id)) state.selectedSkills.push(skill.id);
+          if (!value) state.selectedSkills = state.selectedSkills.filter((item) => item !== skill.id);
+          renderSkills();
+        }));
+        listBody.appendChild(row);
+      });
+    }
+    $("btnAddExtItem").onclick = () => {
+      if (sub === "mcp") state.mcpFormOpen = !state.mcpFormOpen;
+      else if (sub === "extensions") state.extFormOpen = !state.extFormOpen;
+      else state.skillFormOpen = !state.skillFormOpen;
+      renderSettingsPane();
+    };
+  } else if (state.activeSettingTab === "advanced") {
+    pane.innerHTML = `
+      <div class="settings-section-title">${t("defaultOptimal")}</div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("privacyRedact")}</div><div class="setting-desc">${t("privacyRedactDesc")}</div></div>
+        <span id="slotPrivacy"></span>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("codemode")}</div><div class="setting-desc">${t("codemodeDesc")}</div></div>
+        <span id="slotCodemode"></span>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("memlog")}</div><div class="setting-desc">${t("memlogDesc")}</div></div>
+        <span id="slotMemlog"></span>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("memlogDataDir")}</div><div class="setting-desc">${t("memlogDataDirDesc")}</div></div>
+        <div class="path-picker" style="width:320px">
+          <input id="memlogDir" class="text-input" style="font-family:var(--mono);font-size:11.5px" value="${escapeAttr(state.memlogDataDir)}" />
+          <button class="browse-btn" type="button" id="btnBrowseMemlog">${t("browse")}</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("toolPreset")}</div><div class="setting-desc">${t("toolPresetDesc")}</div></div>
+        <span id="slotToolPreset"></span>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("mcpExposure")}</div><div class="setting-desc">${t("mcpExposureDesc")}</div></div>
+        <span id="slotMcpExposure"></span>
+      </div>`;
+    $("slotPrivacy").appendChild(createSwitch(state.privacyRedact, (value) => { state.privacyRedact = value; scheduleSettingsSave(); }));
+    $("slotCodemode").appendChild(createSwitch(state.codemodeEnabled, (value) => { state.codemodeEnabled = value; scheduleSettingsSave(); }));
+    $("slotMemlog").appendChild(createSwitch(state.memlogEnabled, (value) => { state.memlogEnabled = value; scheduleSettingsSave(); }));
+    $("memlogDir").oninput = (event) => { state.memlogDataDir = event.target.value; scheduleSettingsSave(); };
+    $("btnBrowseMemlog").onclick = () => choosePath("memlogDir", true);
+    $("slotToolPreset").appendChild(createCustomSelect([
+      { value: "none", label: t("toolPresetNone") },
+      { value: "default", label: t("toolPresetDefault") },
+      { value: "full", label: t("toolPresetFull") }
+    ], state.toolPreset, (value) => { state.toolPreset = value; scheduleSettingsSave(); renderSettingsPane(); }));
+    $("slotMcpExposure").appendChild(createCustomSelect([
+      { value: "codemode", label: "codemode" },
+      { value: "deferred", label: "deferred" },
+      { value: "direct", label: "direct" },
+      { value: "hidden", label: "hidden" }
+    ], state.mcpExposure, (value) => { state.mcpExposure = value; scheduleSettingsSave(); renderSettingsPane(); }));
+  } else if (state.activeSettingTab === "usage") {
+    if (!state.heatmapCache.total && !state.heatmapRequests.total) {
+      loadHeatmap("total");
+    }
+    const rawDays = heatmapDays("total");
+    const byDate = new Map(rawDays.map((d) => [d.date, d]));
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    if (!state.heatmapYear) state.heatmapYear = currentYear;
+    const year = state.heatmapYear;
+
+    const startOfYear = new Date(year, 0, 1);
+    const endOfYear = new Date(year, 11, 31);
+    const startPad = startOfYear.getDay();
+    const days = [];
+    for (let p = 0; p < startPad; p++) {
+      days.push(null);
+    }
+    for (let dt = new Date(startOfYear); dt <= endOfYear; dt.setDate(dt.getDate() + 1)) {
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, "0");
+      const dd = String(dt.getDate()).padStart(2, "0");
+      const iso = `${y}-${m}-${dd}`;
+      days.push(byDate.get(iso) || { date: iso, tokens: 0, level: 0, cacheRate: 0 });
+    }
+
+    const monthLabels = state.language === "en"
+      ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+      : ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
+
+    const sumRecent = (n) => {
+      let acc = 0;
+      for (let i = 0; i < n; i++) {
+        const dt = new Date(now);
+        dt.setDate(now.getDate() - i);
+        const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+        acc += Number(byDate.get(iso)?.tokens) || 0;
+      }
+      return acc;
+    };
+    const sum7 = sumRecent(7);
+    const sum30 = sumRecent(30);
+    const sum90 = sumRecent(90);
+    const sumAll = rawDays.reduce((sum, day) => sum + (Number(day.tokens) || 0), 0);
+    const hitDays = rawDays.filter((day) => Number(day.tokens) > 0);
+    const cacheRate = hitDays.length
+      ? Math.round(hitDays.reduce((sum, day) => sum + (Number(day.cacheRate) || 0), 0) / hitDays.length)
+      : 0;
+    const isEn = state.language === "en";
+
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const filterFrom = state.heatmapFilterFrom || "";
+    const filterTo = state.heatmapFilterTo || "";
+    const filteredDays = (filterFrom || filterTo)
+      ? rawDays.filter((d) => (!filterFrom || d.date >= filterFrom) && (!filterTo || d.date <= filterTo))
+      : [];
+    const filteredTokens = filteredDays.reduce((sum, d) => sum + (Number(d.tokens) || 0), 0);
+    const filteredActive = filteredDays.filter((d) => Number(d.tokens) > 0);
+    const filteredCache = filteredActive.length
+      ? Math.round(filteredActive.reduce((sum, d) => sum + (Number(d.cacheRate) || 0), 0) / filteredActive.length)
+      : 0;
+
+    pane.innerHTML = `
+      <div class="heatmap-head">
+        <div>
+          <div style="font-weight:600;font-size:15px">${t("tokenActivity")}</div>
+          <div style="font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:2px">${t("cacheHit")} ${cacheRate}%</div>
+        </div>
+        <div class="year-pager">
+          <button id="btnHeatPrevYear" class="year-btn" type="button" aria-label="Previous year">‹</button>
+          <span class="year-label">${year}</span>
+          <button id="btnHeatNextYear" class="year-btn" type="button" aria-label="Next year"${year >= currentYear ? " disabled" : ""}>›</button>
+        </div>
+      </div>
+      <div id="heatGrid" class="heatmap-year-grid"></div>
+      <div class="heatmap-months">${monthLabels.map((m) => `<span>${m}</span>`).join("")}</div>
+      <div class="heatmap-stats">
+        <div class="heat-stat">
+          <div class="heat-stat-label">${isEn ? "Last 7 days" : "最近 7 天"}</div>
+          <div class="heat-stat-value">${fmtTok(sum7)}</div>
+        </div>
+        <div class="heat-stat">
+          <div class="heat-stat-label">${isEn ? "Last 30 days" : "最近 30 天"}</div>
+          <div class="heat-stat-value">${fmtTok(sum30)}</div>
+        </div>
+        <div class="heat-stat">
+          <div class="heat-stat-label">${isEn ? "Last 90 days" : "最近 90 天"}</div>
+          <div class="heat-stat-value">${fmtTok(sum90)}</div>
+        </div>
+        <div class="heat-stat">
+          <div class="heat-stat-label">${isEn ? "Total" : "累计总量"}</div>
+          <div class="heat-stat-value">${fmtTok(sumAll)}</div>
+        </div>
+      </div>
+      <div class="heatmap-filter-bar">
+        <div class="heatmap-filter-inputs">
+          <span class="heat-stat-label" style="margin:0">${isEn ? "Date range" : "日期筛选"}</span>
+          <input id="heatFrom" class="heat-date-input" type="date" max="${todayIso}" value="${escapeAttr(filterFrom)}" />
+          <span style="color:var(--muted-dim)">—</span>
+          <input id="heatTo" class="heat-date-input" type="date" max="${todayIso}" value="${escapeAttr(filterTo)}" />
+          ${(filterFrom || filterTo) ? `<button id="btnHeatClearFilter" class="skills-pop-clear" type="button">${isEn ? "Reset" : "重置"}</button>` : ""}
+        </div>
+        ${(filterFrom || filterTo) ? `<div class="heatmap-filter-result">${fmtTok(filteredTokens)} · ${filteredActive.length}${isEn ? " active days" : " 天活跃"} · ${t("cacheHit")} ${filteredCache}%</div>` : ""}
+      </div>
+      <div style="font-size:11.5px;color:var(--muted-dim);margin-top:10px">${t("heatmapHint")}</div>`;
+
+    $("btnHeatPrevYear").onclick = () => {
+      state.heatmapYear = year - 1;
+      renderSettingsPane();
+    };
+    $("btnHeatNextYear").onclick = () => {
+      if (year < currentYear) {
+        state.heatmapYear = year + 1;
+        renderSettingsPane();
+      }
+    };
+    $("heatFrom").onchange = (event) => {
+      state.heatmapFilterFrom = event.target.value;
+      renderSettingsPane();
+    };
+    $("heatTo").onchange = (event) => {
+      state.heatmapFilterTo = event.target.value;
+      renderSettingsPane();
+    };
+    const clearFilterBtn = $("btnHeatClearFilter");
+    if (clearFilterBtn) {
+      clearFilterBtn.onclick = () => {
+        state.heatmapFilterFrom = "";
+        state.heatmapFilterTo = "";
+        renderSettingsPane();
+      };
+    }
+
+    const grid = $("heatGrid");
+    const tip = $("heatTooltip");
+    for (const day of days) {
+      const cell = document.createElement("div");
+      if (!day) {
+        cell.className = "heat-cell heat-cell-pad";
+        grid.appendChild(cell);
+        continue;
+      }
+      cell.className = "heat-cell";
+      cell.dataset.level = String(day.level || 0);
+      cell.onmouseenter = (event) => {
+        tip.hidden = false;
+        tip.textContent = `${day.date} · ${fmtTok(day.tokens)}${day.tokens > 0 ? ` · ${t("cacheHit")} ${day.cacheRate}%` : ""}`;
+        tip.style.left = `${event.clientX + 12}px`;
+        tip.style.top = `${event.clientY - 32}px`;
+      };
+      cell.onmousemove = (event) => {
+        tip.style.left = `${event.clientX + 12}px`;
+        tip.style.top = `${event.clientY - 32}px`;
+      };
+      cell.onmouseleave = () => { tip.hidden = true; };
+      grid.appendChild(cell);
+    }
+  } else if (state.activeSettingTab === "archived") {
+    const archived = state.conversations.filter((conversation) => conversation.archived);
+    pane.innerHTML = `
+      <div class="settings-section-title">${t("archivedTitle")}</div>
+      ${archived.length ? archived.map((conversation) => {
+        const project = state.projects.find((item) => item.id === conversation.projectId);
+        return `
+          <div class="setting-row">
+            <div style="min-width:0">
+              <div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(conversation.title)}</div>
+              <div class="setting-desc">${escapeHtml(project?.name || t("noProject"))} · ${conversation.turns.length} turns</div>
+            </div>
+            <div class="archived-row-actions">
+              <button class="secondary-btn" type="button" data-restore="${escapeAttr(conversation.id)}">${t("restore")}</button>
+              <button class="queue-btn" style="color:var(--danger)" type="button" data-archived-delete="${escapeAttr(conversation.id)}">${t("delete")}</button>
+            </div>
+          </div>`;
+      }).join("") : `<div class="empty-state">${t("noArchived")}</div>`}`;
+    pane.querySelectorAll("[data-restore]").forEach((button) => {
+      button.onclick = () => restoreConversation(button.dataset.restore);
+    });
+    pane.querySelectorAll("[data-archived-delete]").forEach((button) => {
+      button.onclick = () => deleteConversationById(button.dataset.archivedDelete);
+    });
+  } else if (state.activeSettingTab === "shortcuts") {
+    pane.innerHTML = `
+      <div class="settings-section-title">${t("shortcutsTitle")}</div>
+      <div class="setting-desc" style="margin:-2px 0 12px">${t("shortcutsHint")}</div>
+      ${state.shortcuts.map((shortcut, index) => `
+        <div class="setting-row">
+          <div>${escapeHtml(t(shortcut.nameKey))}</div>
+          <button class="pill-btn" style="font-family:var(--mono);border:1px solid var(--hairline-strong);min-width:120px;justify-content:center" type="button" data-sc-idx="${index}">
+            ${escapeHtml(shortcut.keys || "—")}
+          </button>
+        </div>`).join("")}
+      <div style="display:flex;justify-content:flex-end;margin-top:14px">
+        <button id="btnResetShortcuts" class="secondary-btn" type="button">${t("resetShortcuts")}</button>
+      </div>`;
+    pane.querySelectorAll("[data-sc-idx]").forEach((button) => {
+      button.onclick = () => startShortcutRecording(Number(button.dataset.scIdx));
+    });
+    $("btnResetShortcuts").onclick = () => {
+      state.shortcuts = SHORTCUT_DEFS.map((def) => ({ ...def, keys: def.def }));
+      scheduleSettingsSave();
+      refreshTooltips();
+      renderSettingsPane();
+      showToast(t("shortcutSaved"), "success", 1400);
+    };
+  } else if (state.activeSettingTab === "appearance") {
+    pane.innerHTML = `
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("theme")}</div><div class="setting-desc">${t("themeDesc")}</div></div>
+        <span id="slotTheme"></span>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("language")}</div><div class="setting-desc">${t("languageDesc")}</div></div>
+        <span id="slotLang"></span>
+      </div>`;
+    $("slotTheme").appendChild(createCustomSelect([
+      { value: "light", label: t("light") },
+      { value: "dark", label: t("dark") }
+    ], state.theme, (value) => {
+      state.theme = value;
+      applyTheme();
+      scheduleSettingsSave();
+      renderSettingsPane();
+    }));
+    $("slotLang").appendChild(createCustomSelect([
+      { value: "zh-CN", label: "简体中文" },
+      { value: "en", label: "English" }
+    ], state.language, (value) => {
+      state.language = value;
+      scheduleSettingsSave();
+      renderAll();
+      renderSettingsPane();
+    }));
+  } else if (state.activeSettingTab === "updates") {
+    pane.innerHTML = `
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("currentVersion")}</div><div class="setting-desc" style="font-family:var(--mono)">Pi Desktop v${escapeHtml(state.version || "0.1.0")}</div></div>
+        <button id="btnCheckUpdates" class="primary-btn" type="button">${t("checkUpdates")}</button>
+      </div>
+      <div class="setting-row">
+        <div><div style="font-weight:500">${t("autoUpdate")}</div><div class="setting-desc">${t("autoUpdateDesc")}</div></div>
+        <span id="slotAutoUpdate"></span>
+      </div>`;
+    $("btnCheckUpdates").onclick = () => showToast(t("latestVersion"), "success", 1800);
+    $("slotAutoUpdate").appendChild(createSwitch(state.autoUpdate, (value) => {
+      state.autoUpdate = value;
+      scheduleSettingsSave();
+    }));
+  }
+  refreshTooltips(pane);
+}
+
+function choosePath(inputId, directory) {
+  const input = $(inputId);
+  if (!input) return;
+  if (window.piDesktop?.pickPath) {
+    Promise.resolve(window.piDesktop.pickPath({ directory })).then((picked) => {
+      const value = Array.isArray(picked) ? picked[0] : picked;
+      if (typeof value === "string" && value) input.value = value;
+    }).catch(() => {});
+    return;
+  }
+  const picker = document.createElement("input");
+  picker.type = "file";
+  if (directory) picker.webkitdirectory = true;
+  picker.onchange = () => {
+    const files = Array.from(picker.files || []);
+    if (!files.length) return;
+    let value = "";
+    if (files[0].path) value = files[0].path;
+    else if (directory && files[0].webkitRelativePath) value = files[0].webkitRelativePath.split("/")[0];
+    else if (!directory && files[0].webkitRelativePath) value = files[0].webkitRelativePath;
+    else value = files[0].name;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    showToast(t("pathSelected"), "info", 1200);
+  };
+  picker.click();
+}
+
+let recordingShortcutId = null;
+
+function startShortcutRecording(index) {
+  const shortcut = state.shortcuts[index];
+  if (!shortcut) return;
+  recordingShortcutId = shortcut.id;
+  renderSettingsPane();
+  const button = document.querySelector(`[data-sc-idx="${index}"]`);
+  if (button) button.textContent = t("recording");
+}
+
+function finishShortcutRecording(event) {
+  if (!recordingShortcutId) return false;
+  const shortcut = state.shortcuts.find((item) => item.id === recordingShortcutId);
+  if (!shortcut) { recordingShortcutId = null; return false; }
+  if (event.key === "Escape") {
+    recordingShortcutId = null;
+    renderSettingsPane();
+    event.preventDefault();
+    return true;
+  }
+  if (event.key === "Backspace" || event.key === "Delete") {
+    shortcut.keys = "";
+    recordingShortcutId = null;
+    scheduleSettingsSave();
+    refreshTooltips();
+    renderSettingsPane();
+    event.preventDefault();
+    return true;
+  }
+  if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return true;
+  const parts = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  if (event.metaKey) parts.push("Meta");
+  let key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  if (event.key === " ") key = "Space";
+  parts.push(key);
+  const keys = parts.join("+");
+  const conflict = state.shortcuts.find((item) => item.id !== shortcut.id && item.keys && item.keys.toLowerCase() === keys.toLowerCase());
+  shortcut.keys = keys;
+  recordingShortcutId = null;
+  scheduleSettingsSave();
+  refreshTooltips();
+  renderSettingsPane();
+  showToast(conflict ? t("shortcutConflict", { name: t(conflict.nameKey) }) : t("shortcutSaved"), conflict ? "danger" : "success", 1600);
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+
+async function saveModelToServer(model) {
+  try {
+    await API.request("/api/models", { method: "POST", body: model, timeout: 2200 });
+  } catch {
+    // Local state already contains the model.
+  }
+}
+
+async function deleteModel(index) {
+  const model = state.models[index];
+  if (!model) return;
+  const confirmed = await openDialog({
+    title: t("delete"),
+    message: t("deleteModelConfirm", { name: model.name || model.id })
+  });
+  if (!confirmed) return;
+  state.models.splice(index, 1);
+  if (state.modelIndex >= state.models.length) state.modelIndex = Math.max(0, state.models.length - 1);
+  renderModelMenu();
+  renderSettingsPane();
+  try {
+    await API.request(`/api/models/${encodeURIComponent(model.provider || "custom")}/${encodeURIComponent(model.id)}`, { method: "DELETE", timeout: 1800 });
+  } catch {
+    // Local deletion remains.
+  }
+  showToast(t("modelDeleted"), "info", 1400);
+}
+
+async function testMcpConnection(index) {
+  const server = state.mcpServers[index];
+  if (!server) return;
+  server.testStatus = "testing";
+  server.testLatency = null;
+  renderSettingsPane();
+  const started = performance.now();
+  let result = null;
+  let fromApi = false;
+  try {
+    const data = await API.request("/api/mcp/test", {
+      method: "POST",
+      body: {
+        ...server,
+        id: server.id,
+        serverId: server.id,
+        name: server.id,
+        transport: server.transport
+      },
+      timeout: 4200
+    });
+    result = data?.data && typeof data.data === "object" ? data.data : data;
+    fromApi = true;
+  } catch {
+    // Preview mode still exercises the local state transition.
+  }
+  if (!fromApi) {
+    await delay(650);
+    result = { ok: true, tools: server.tools || 0, latencyMs: Math.round(performance.now() - started), simulated: true };
+  }
+  const ok = result?.ok ?? result?.success ?? result?.connected ?? true;
+  server.testStatus = ok ? "ok" : "fail";
+  server.testLatency = Number(result?.latencyMs ?? result?.latency ?? Math.round(performance.now() - started));
+  if (typeof result?.tools === "number") server.tools = result.tools;
+  renderSettingsPane();
+  showToast(ok ? t("testOk") : t("testFail"), ok ? "success" : "danger", 1600);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Conversation actions                                                       */
+/* -------------------------------------------------------------------------- */
+
+async function loadSessionDetail(conversation) {
+  if (!conversation || !conversation.sessionId || !state.backendOnline) return;
+  if (sessionDetailRequests.has(conversation.id)) return;
+  sessionDetailRequests.add(conversation.id);
+  try {
+    const detail = await API.request(`/api/sessions/detail?id=${encodeURIComponent(conversation.sessionId)}`, { timeout: 8000 });
+    if (!detail || !Array.isArray(detail.turns)) return;
+    conversation.turns = detail.turns.map((turn, index) => normalizeTurn({ ...turn, id: turn.id || `turn_${index + 1}` }, index));
+    conversation.files = normalizeFiles(detail.files);
+    if (!conversation.files.length) conversation.files = collectConvFiles(conversation);
+    if (conversation.id === state.activeConvId) {
+      renderMessages();
+      renderRightPanel();
+      renderSidebar();
+      renderTopbar();
+    }
+  } catch {
+    // Session history is best-effort; keep the local state available.
+  } finally {
+    sessionDetailRequests.delete(conversation.id);
+  }
+}
+
+function selectConversation(id) {
+  const conversation = state.conversations.find((item) => item.id === id);
+  if (!conversation) return;
+  state.activeConvId = id;
+  conversation.unread = false;
+  state.reviewFiles = null;
+  const files = collectConvFiles(conversation);
+  if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+  renderAll();
+  if (conversation.running) setRunningUI(true);
+  else setRunningUI(false);
+  void loadSessionDetail(conversation);
+}
+
+function openProject(project) {
+  state.activeProjectId = project.id;
+  const first = state.conversations.find((conversation) => !conversation.archived && conversation.projectId === project.id);
+  if (first) {
+    selectConversation(first.id);
+    showToast(t("projectLocated"), "info", 1200);
+  } else {
+    newChat(project.id);
+  }
+  renderSidebar();
+}
+
+function newChat(projectId = null) {
+  const conversation = makeNewConversation();
+  if (projectId) conversation.projectId = projectId;
+  state.conversations.unshift(conversation);
+  state.activeConvId = conversation.id;
+  state.reviewFiles = null;
+  state.activeFilePath = null;
+  renderAll();
+  $("composerInput").focus();
+}
+
+function archiveConversation(conversation) {
+  if (!conversation || conversation.archived) return;
+  conversation.archived = true;
+  chatAction("archive", { conversationId: conversation.id });
+  if (state.activeConvId === conversation.id) {
+    const next = state.conversations.find((item) => !item.archived);
+    if (next) {
+      state.activeConvId = next.id;
+      next.unread = false;
+    } else {
+      const fresh = makeNewConversation();
+      state.conversations.unshift(fresh);
+      state.activeConvId = fresh.id;
+    }
+  }
+  renderAll();
+  showToast(t("archivedToast"), "info", 1500);
+}
+
+function restoreConversation(id) {
+  const conversation = state.conversations.find((item) => item.id === id);
+  if (!conversation) return;
+  conversation.archived = false;
+  chatAction("restore", { conversationId: id });
+  renderAll();
+  renderSettingsPane();
+  showToast(t("restoredToast"), "success", 1500);
+}
+
+async function deleteConversationById(id) {
+  const conversation = state.conversations.find((item) => item.id === id);
+  if (!conversation) return;
+  const confirmed = await openDialog({
+    title: t("delete"),
+    message: `${t("delete")} “${conversation.title}”?`
+  });
+  if (!confirmed) return;
+  state.conversations = state.conversations.filter((item) => item.id !== id);
+  if (state.activeConvId === id) {
+    const next = state.conversations.find((item) => !item.archived);
+    if (next) state.activeConvId = next.id;
+    else {
+      const fresh = makeNewConversation();
+      state.conversations.unshift(fresh);
+      state.activeConvId = fresh.id;
+    }
+  }
+  chatAction("delete", { conversationId: id });
+  renderAll();
+  renderSettingsPane();
+  showToast(t("deletedToast"), "info", 1500);
+}
+
+function mergeBackendSessions(sessions = []) {
+  const byId = new Map(state.conversations.map((conversation) => [conversation.id, conversation]));
+  for (const raw of sessions) {
+    const normalized = normalizeConversation(raw, byId.size);
+    const previous = byId.get(normalized.id);
+    if (previous) {
+      byId.set(normalized.id, {
+        ...previous,
+        ...normalized,
+        turns: previous.turns?.length ? previous.turns : normalized.turns,
+        files: previous.files?.length ? previous.files : normalized.files,
+        running: previous.running || normalized.running
+      });
+    } else {
+      byId.set(normalized.id, normalized);
+    }
+  }
+  state.conversations = Array.from(byId.values());
+}
+
+async function forkConversation(conversation, turnIndex = null) {
+  if (!conversation) return;
+  if (!state.backendOnline) {
+    const copy = structuredClone(conversation);
+    copy.id = `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    copy.sessionId = "";
+    copy.sessionPath = "";
+    copy.title = `${conversation.title} (Fork)`;
+    copy.pinned = false;
+    copy.archived = false;
+    copy.unread = false;
+    copy.running = false;
+    if (Number.isInteger(turnIndex)) copy.turns = copy.turns.slice(0, turnIndex + 1);
+    state.conversations.unshift(copy);
+    state.activeConvId = copy.id;
+    renderAll();
+    showToast(t("forked"), "success", 1600);
+    return;
+  }
+
+  const targetTurn = Number.isInteger(turnIndex)
+    ? conversation.turns[turnIndex]
+    : conversation.turns[conversation.turns.length - 1];
+  const entryId = targetTurn?.entryId
+    || (activeRun?.conversationId === conversation.id ? activeRun.entryId : "")
+    || conversation.lastEntryId;
+  if (!entryId) {
+    showToast(t("forkEntryMissing"), "danger", 2600);
+    return;
+  }
+  const project = projectForConversation(conversation);
+  const projectPath = String(project?.path || conversation.projectPath || conversation.cwd || "");
+  const beforeIds = new Set(state.conversations.map((item) => item.id));
+  const sourceSessionId = String(conversation.sessionId || "");
+  const sourceSessionPath = String(conversation.sessionPath || "");
+  try {
+    const response = await API.request("/api/chat/fork", {
+      method: "POST",
+      timeout: 30000,
+      body: {
+        entryId,
+        sessionId: conversation.sessionId || "",
+        sessionPath: conversation.sessionPath || "",
+        projectPath,
+        cwd: conversation.cwd || projectPath
+      }
+    });
+    if (response?.cancelled) return;
+    const responseSessionId = String(response?.sessionId || "");
+    const responseSessionPath = String(response?.sessionPath || "");
+    const responseHasNewSession = Boolean(
+      (responseSessionId && responseSessionId !== sourceSessionId)
+      || (responseSessionPath && responseSessionPath !== sourceSessionPath)
+    );
+    const samePath = (left, right) => {
+      const normalize = (value) => String(value || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+      return Boolean(normalize(left)) && normalize(left) === normalize(right);
+    };
+    const findForkedConversation = () => {
+      if (responseSessionId && responseSessionId !== sourceSessionId) {
+        const exact = state.conversations.find((item) =>
+          item.id === responseSessionId || item.sessionId === responseSessionId
+        );
+        if (exact) return exact;
+      }
+      if (responseSessionPath && responseSessionPath !== sourceSessionPath) {
+        const exact = state.conversations.find((item) => samePath(item.sessionPath, responseSessionPath));
+        if (exact) return exact;
+      }
+      const parentMatch = state.conversations.find((item) =>
+        item.id !== conversation.id && samePath(item.parentSessionPath, sourceSessionPath)
+      );
+      if (parentMatch) return parentMatch;
+      return state.conversations.find((item) => !beforeIds.has(item.id) && item.id !== conversation.id) || null;
+    };
+    let selected = null;
+    const attempts = responseHasNewSession ? 1 : 18;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        const snapshot = await API.request("/api/sessions", { timeout: 5000 });
+        if (Array.isArray(snapshot.sessions)) {
+          mergeBackendSessions(snapshot.sessions);
+          selected = findForkedConversation();
+        }
+      } catch {
+        // The fork itself succeeded; keep polling for the background session scan.
+      }
+      if (selected || attempt + 1 >= attempts) break;
+      await delay(250);
+    }
+    if (!selected && responseHasNewSession) {
+      selected = normalizeConversation({
+        id: responseSessionId || responseSessionPath,
+        sessionId: responseSessionId,
+        sessionPath: responseSessionPath,
+        parentSessionPath: conversation.sessionPath,
+        title: `${conversation.title} (Fork)`,
+        projectPath,
+        cwd: conversation.cwd || projectPath,
+        turns: Number.isInteger(turnIndex) ? structuredClone(conversation.turns.slice(0, turnIndex + 1)) : structuredClone(conversation.turns),
+        files: structuredClone(conversation.files || [])
+      }, state.conversations.length);
+      state.conversations.unshift(selected);
+    }
+    if (selected) {
+      if (!selected.turns?.length && conversation.turns?.length) {
+        selected.turns = structuredClone(
+          Number.isInteger(turnIndex) ? conversation.turns.slice(0, turnIndex + 1) : conversation.turns
+        );
+      }
+      if (!selected.files?.length && conversation.files?.length) {
+        selected.files = structuredClone(conversation.files);
+      }
+      state.activeConvId = selected.id;
+    }
+    renderAll();
+    showToast(t("forked"), "success", 1600);
+  } catch (error) {
+    showToast(t("forkFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function openProjectMenu(project, anchorEl) {
+  const menu = $("convCtxMenu");
+  if ($("fileCtxMenu")) $("fileCtxMenu").hidden = true;
+  const rect = anchorEl.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.left = `${Math.min(rect.right + 6, window.innerWidth - 210)}px`;
+  menu.style.top = `${Math.min(rect.top, window.innerHeight - 190)}px`;
+  menu.innerHTML = `
+    <button class="ctx-menu-item" data-pact="edit"><span>本地项目设置</span></button>
+    <button class="ctx-menu-item" data-pact="open"><span>在资源管理器中打开</span></button>
+    <div class="ctx-menu-sep"></div>
+    <button class="ctx-menu-item danger" data-pact="remove"><span>移除项目</span></button>
+  `;
+  menu.querySelectorAll("[data-pact]").forEach((btn) => {
+    btn.onclick = () => {
+      const act = btn.dataset.pact;
+      menu.hidden = true;
+      if (act === "edit") {
+        openEditProjectModal(project);
+      } else if (act === "open") {
+        runFileLocationAction("open", project.path);
+      } else if (act === "remove") {
+        state.projects = state.projects.filter((p) => p.id !== project.id);
+        renderSidebar();
+        renderTopbar();
+        showToast("已移除项目", "info", 1600);
+      }
+    };
+  });
+}
+
+function openEditProjectModal(project) {
+  const modal = $("modalProject");
+  modal.dataset.editId = project ? project.id : "";
+  const titleEl = modal.querySelector(".modal-head span");
+  if (titleEl) titleEl.textContent = project ? "编辑项目" : "创建项目";
+  $("inpProjName").value = project ? project.name : "";
+  $("inpProjPath").value = project ? project.path : "";
+  const saveBtn = $("btnCreateProject");
+  if (saveBtn) saveBtn.textContent = project ? "保存" : "创建项目";
+  modal.hidden = false;
+  $("inpProjName").focus();
+}
+
+function openConvMenu(conversation, anchorEl) {
+  const menu = $("convCtxMenu");
+  if (!menu) return;
+  if ($("fileCtxMenu")) $("fileCtxMenu").hidden = true;
+  const rect = anchorEl.getBoundingClientRect();
+  menu.hidden = false;
+  menu.style.left = `${Math.min(rect.right + 6, window.innerWidth - 220)}px`;
+  menu.style.top = `${Math.min(rect.top, window.innerHeight - 340)}px`;
+  const hint = (id) => {
+    const keys = getShortcut(id);
+    return keys ? `<span class="shortcut-hint">${escapeHtml(keys)}</span>` : "";
+  };
+  menu.innerHTML = `
+    <button class="ctx-menu-item" data-act="rename"><span>${t("rename")}</span></button>
+    <button class="ctx-menu-item" data-act="pin"><span>${conversation.pinned ? t("unpin") : t("pin")}</span></button>
+    <button class="ctx-menu-item" data-act="unread"><span>${conversation.unread ? t("markRead") : t("markUnread")}</span></button>
+    <div class="ctx-menu-sep"></div>
+    <button class="ctx-menu-item" data-act="copy"><span>${t("copyConversation")}</span></button>
+    <button class="ctx-menu-item" data-act="fork"><span>${t("fork")}</span></button>
+    <div class="ctx-menu-sep"></div>
+    <button class="ctx-menu-item" data-act="archive"><span>${t("archive")}</span>${hint("archive")}</button>
+    <button class="ctx-menu-item danger" data-act="delete"><span>${t("delete")}</span></button>`;
+  menu.querySelectorAll("[data-act]").forEach((button) => {
+    button.onclick = async () => {
+      const action = button.dataset.act;
+      menu.hidden = true;
+      if (action === "rename") {
+        const value = await openDialog({ title: t("renamePrompt"), input: true, value: conversation.title });
+        if (value && value.trim()) {
+          conversation.title = value.trim();
+          chatAction("rename", { conversationId: conversation.id, title: conversation.title });
+          renderAll();
+        }
+      } else if (action === "pin") {
+        conversation.pinned = !conversation.pinned;
+        chatAction("pin", { conversationId: conversation.id, pinned: conversation.pinned });
+        renderAll();
+      } else if (action === "unread") {
+        conversation.unread = !conversation.unread;
+        chatAction("unread", { conversationId: conversation.id, unread: conversation.unread });
+        renderAll();
+      } else if (action === "copy") {
+        const transcript = conversation.turns.map((turn) => `${turn.user}\n\n${turn.reply}`).join("\n\n---\n\n");
+        await copyText(transcript);
+        showToast(t("copied"), "success", 1400);
+      } else if (action === "fork") {
+        forkConversation(conversation);
+      } else if (action === "archive") {
+        archiveConversation(conversation);
+      } else if (action === "delete") {
+        await deleteConversationById(conversation.id);
+      }
+    };
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Chat execution                                                             */
+/* -------------------------------------------------------------------------- */
+
+const ICON_SEND = `<svg class="icon" style="width:16px;height:16px" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+const ICON_STOP = `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="var(--danger)"/></svg>`;
+const ICON_MAX = `<svg class="icon" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>`;
+const ICON_RESTORE = `<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="7" width="12" height="12" rx="1.5"/><path d="M8 7V5a1.5 1.5 0 0 1 1.5-1.5H18a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 18 15h-2"/></svg>`;
+
+let activeRun = null;
+const sessionDetailRequests = new Set();
+let chatEventSource = null;
+let chatStreamPromise = null;
+let chatStreamReady = false;
+let chatStreamReconnectTimer = null;
+let chatLastEventId = 0;
+let extensionUIChain = Promise.resolve();
+const handledExtensionRequests = new Set();
+const pendingStreamRenders = new Map();
+
+function setRunningUI(running) {
+  state.isRunning = running;
+  const button = $("btnSend");
+  if (!button) return;
+  button.classList.toggle("running", Boolean(running));
+  button.innerHTML = running ? ICON_STOP : ICON_SEND;
+  button.dataset.ttKey = running ? "stop" : "send";
+  refreshTooltips(button.parentElement || document);
+}
+
+function updateWindowButton() {
+  const button = $("btnWinMax");
+  if (!button) return;
+  button.innerHTML = state.windowMaximized ? ICON_RESTORE : ICON_MAX;
+  button.dataset.ttKey = state.windowMaximized ? "restoreWindow" : "maximize";
+  refreshTooltips(button.parentElement || document);
+}
+
+async function windowAction(action) {
+  let endpoint = action;
+  if (action === "maximize") {
+    state.windowMaximized = !state.windowMaximized;
+    endpoint = state.windowMaximized ? "maximize" : "restore";
+    updateWindowButton();
+  }
+  try {
+    await API.request(`/api/window/${endpoint}`, { method: "POST", body: {}, timeout: 1800 });
+    if (action === "close") showToast(t("windowCloseSent"), "success", 1400);
+  } catch {
+    showToast(t("windowPreview"), "info", 1400);
+  }
+}
+
+function closeChatStream() {
+  clearTimeout(chatStreamReconnectTimer);
+  chatStreamReconnectTimer = null;
+  chatStreamReady = false;
+  chatStreamPromise = null;
+  if (chatEventSource) {
+    chatEventSource.close();
+    chatEventSource = null;
+  }
+}
+
+function scheduleChatStreamReconnect() {
+  if (!state.backendOnline || chatStreamReconnectTimer) return;
+  chatStreamReconnectTimer = setTimeout(() => {
+    chatStreamReconnectTimer = null;
+    if (state.backendOnline) connectChatStream();
+  }, 1400);
+}
+
+function connectChatStream() {
+  if (chatStreamReady && chatEventSource && chatEventSource.readyState !== EventSource.CLOSED) {
+    return Promise.resolve(true);
+  }
+  if (chatStreamPromise) return chatStreamPromise;
+  if (typeof EventSource === "undefined") return Promise.resolve(false);
+
+  clearTimeout(chatStreamReconnectTimer);
+  chatStreamReconnectTimer = null;
+  const query = chatLastEventId > 0 ? `?lastEventId=${encodeURIComponent(chatLastEventId)}` : "";
+  const source = new EventSource(`/api/chat/stream${query}`);
+  chatEventSource = source;
+  chatStreamPromise = new Promise((resolve) => {
+    let resolveReady = resolve;
+    const timer = setTimeout(() => {
+      if (source !== chatEventSource || chatStreamReady) return;
+      resolveReady?.(false);
+      resolveReady = null;
+      chatStreamPromise = null;
+      source.close();
+      chatEventSource = null;
+      scheduleChatStreamReconnect();
+    }, 3500);
+    source.onmessage = (message) => {
+      if (source !== chatEventSource) return;
+      let event;
+      try {
+        event = JSON.parse(message.data);
+      } catch {
+        return;
+      }
+      const eventId = Number(message.lastEventId);
+      if (Number.isFinite(eventId) && eventId > 0) chatLastEventId = eventId;
+      if (event?.type === "bridge_ready") {
+        clearTimeout(timer);
+        chatStreamReady = true;
+        resolveReady?.(true);
+        resolveReady = null;
+      }
+      handleChatEvent(event);
+    };
+    source.onerror = () => {
+      if (source !== chatEventSource) return;
+      clearTimeout(timer);
+      resolveReady?.(false);
+      resolveReady = null;
+      chatStreamReady = false;
+      chatStreamPromise = null;
+      source.close();
+      chatEventSource = null;
+      scheduleChatStreamReconnect();
+    };
+  });
+  return chatStreamPromise;
+}
+
+async function ensureChatStream() {
+  if (!state.backendOnline) return false;
+  if (chatStreamReady) return true;
+  return connectChatStream();
+}
+
+function activeRunTarget() {
+  if (!activeRun) return null;
+  const conversation = state.conversations.find((item) => item.id === activeRun.conversationId);
+  const turn = conversation?.turns.find((item) => item.id === activeRun.turnId);
+  return conversation && turn ? { conversation, turn } : null;
+}
+
+function scheduleStreamRender(conversation) {
+  if (!conversation || conversation.id !== state.activeConvId) return;
+  if (pendingStreamRenders.has(conversation.id)) return;
+  const raf = window.requestAnimationFrame || ((callback) => setTimeout(callback, 16));
+  const id = raf(() => {
+    pendingStreamRenders.delete(conversation.id);
+    renderMessages();
+    const scroller = $("messagesScroll");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  });
+  pendingStreamRenders.set(conversation.id, id);
+}
+
+function syncConversationSession(conversation, payload = {}) {
+  if (!conversation || !payload) return;
+  if (payload.sessionId) conversation.sessionId = String(payload.sessionId);
+  if (payload.sessionPath) conversation.sessionPath = String(payload.sessionPath);
+  if (payload.cwd) conversation.cwd = String(payload.cwd);
+  if (payload.projectPath) conversation.projectPath = String(payload.projectPath);
+}
+
+function syncBridgeStatus(status = {}, allowIdleFinalize = false) {
+  const conversation = activeRunTarget()?.conversation
+    || state.conversations.find((item) => status.sessionId && (item.sessionId === status.sessionId || item.id === status.sessionId))
+    || activeConv();
+  if (conversation) syncConversationSession(conversation, status);
+  if (status.running && conversation && !activeRun) {
+    conversation.running = true;
+    renderSidebar();
+    if (conversation.id === state.activeConvId) setRunningUI(true);
+  }
+  if (allowIdleFinalize && status.running === false && activeRun) {
+    const target = activeRunTarget();
+    if (target) finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(status.aborted) });
+  }
+}
+
+function chatModelRef() {
+  const model = state.models[state.modelIndex] || state.models[0];
+  if (!model) return "";
+  const id = String(model.id || "");
+  if (id.includes("/") || !model.provider) return id;
+  return `${model.provider}/${id}`;
+}
+
+function currentThinkingLevel() {
+  const model = state.models[state.modelIndex] || state.models[0];
+  const raw = String(model?.efforts?.[model.effortIdx] || "medium").toLowerCase();
+  const aliases = {
+    "关闭": "off",
+    "低": "low",
+    "中": "medium",
+    "高": "high",
+    "极高": "ultra",
+    "最大": "max"
+  };
+  return aliases[raw] || raw;
+}
+
+function attachmentImages(attachments = []) {
+  return attachments.map((attachment) => {
+    let data = String(attachment.data || attachment.base64 || "");
+    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = attachment.url;
+    const comma = data.indexOf(",");
+    if (comma >= 0) data = data.slice(comma + 1);
+    return {
+      type: "image",
+      data,
+      mimeType: attachment.mimeType || attachment.type || "image/png"
+    };
+  }).filter((image) => image.data);
+}
+
+function buildChatPayload(conversation, text, attachments = [], extra = {}) {
+  const project = projectForConversation(conversation);
+  const model = state.models[state.modelIndex] || state.models[0] || {};
+  const projectPath = String(project?.path || conversation?.projectPath || conversation?.cwd || "");
+  const payload = {
+    message: text,
+    prompt: text,
+    projectPath,
+    cwd: String(conversation?.cwd || projectPath),
+    model: chatModelRef(),
+    provider: model.provider || "",
+    modelId: model.id || "",
+    thinking: currentThinkingLevel(),
+    toolPreset: state.toolPreset || "default",
+    codemode: Boolean(state.codemodeEnabled),
+    skills: [...state.selectedSkills],
+    ...extra
+  };
+  if (conversation?.sessionId) payload.sessionId = conversation.sessionId;
+  if (conversation?.sessionPath) payload.sessionPath = conversation.sessionPath;
+  const images = attachmentImages(attachments);
+  if (images.length) payload.images = images;
+  return payload;
+}
+
+function appendStreamText(target, field, value) {
+  if (!target || !value) return;
+  const current = String(target[field] || "");
+  target[field] = current + String(value);
+}
+
+function extractMessageThinking(message) {
+  if (!Array.isArray(message?.content)) return "";
+  return message.content
+    .filter((part) => part && part.type === "thinking")
+    .map((part) => part.thinking || part.text || "")
+    .join("");
+}
+
+function extractMessageTools(message) {
+  if (!Array.isArray(message?.content)) return [];
+  return message.content
+    .filter((part) => part && (part.type === "toolCall" || part.type === "tool_call"))
+    .map((part, index) => ({
+      id: part.id || `call_${index}`,
+      ok: true,
+      cmd: summarizeToolCall(part.name || part.toolName || "tool", part.arguments || part.args),
+      time: "",
+      output: ""
+    }));
+}
+
+function mergeTurnTools(turn, incoming = []) {
+  if (!turn || !incoming.length) return;
+  for (const tool of incoming) {
+    const match = tool.id ? turn.tools.find((item) => item.id === tool.id) : null;
+    if (match) Object.assign(match, { ...tool, output: tool.output || match.output, time: tool.time || match.time });
+    else turn.tools.push(tool);
+  }
+}
+
+function applyAssistantMessage(turn, message) {
+  if (!turn || !message || message.role !== "assistant") return;
+  const finalReply = contentText(message.content);
+  const finalThinking = extractMessageThinking(message);
+  if (activeRun) {
+    if (finalReply) {
+      activeRun.messageText = finalReply;
+      turn.reply = `${activeRun.replyPrefix || ""}${finalReply}`;
+    } else if (activeRun.messageText) {
+      turn.reply = `${activeRun.replyPrefix || ""}${activeRun.messageText}`;
+    }
+    if (finalThinking) {
+      activeRun.thinkingText = finalThinking;
+      turn.thinking = `${activeRun.thinkingPrefix || ""}${finalThinking}`;
+    } else if (activeRun.thinkingText) {
+      turn.thinking = `${activeRun.thinkingPrefix || ""}${activeRun.thinkingText}`;
+    }
+    activeRun.replyPrefix = String(turn.reply || "");
+    activeRun.messageText = "";
+    activeRun.thinkingPrefix = String(turn.thinking || "");
+    activeRun.thinkingText = "";
+  } else if (finalReply) {
+    turn.reply = String(turn.reply || "") + finalReply;
+  } else if (finalThinking) {
+    turn.thinking = String(turn.thinking || "") + finalThinking;
+  }
+  mergeTurnTools(turn, extractMessageTools(message));
+  applyUsageMetrics(activeRunTarget()?.conversation || activeConv(), message.usage);
+}
+
+function applyUsageMetrics(conversation, usage) {
+  if (!conversation || !usage || typeof usage !== "object") return;
+  const input = Number(usage.input ?? usage.inputTokens ?? 0) || 0;
+  const output = Number(usage.output ?? usage.outputTokens ?? 0) || 0;
+  const cacheRead = Number(usage.cacheRead ?? usage.cacheReadTokens ?? 0) || 0;
+  const cacheWrite = Number(usage.cacheWrite ?? usage.cacheWriteTokens ?? 0) || 0;
+  const total = Number(usage.totalTokens ?? (input + output + cacheRead + cacheWrite)) || 0;
+  conversation.metrics = conversation.metrics || {};
+  if (activeRun?.firstTokenAt) {
+    const elapsed = Math.max(0.001, (performance.now() - activeRun.firstTokenAt) / 1000);
+    conversation.metrics.tps = `${Math.round(output / elapsed)} token/s`;
+  }
+  if (activeRun) {
+    conversation.metrics.ttft = `${Math.max(0, (performance.now() - activeRun.startedAt) / 1000).toFixed(1)}s`;
+  }
+  if (total) conversation.metrics.totalTok = fmtTok(total);
+  const cacheTotal = input + cacheRead + cacheWrite;
+  if (cacheTotal > 0) conversation.metrics.cache = `${Math.round((cacheRead / cacheTotal) * 100)}%`;
+  renderTopbar();
+}
+
+function stringifyToolValue(value) {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function summarizeToolCall(name, args) {
+  const toolName = String(name || "tool");
+  if (args == null) return toolName;
+  if (typeof args === "string") return `${toolName} ${args}`.trim();
+  const path = args.path || args.file || args.filePath || args.command || args.cmd;
+  if (path) return `${toolName} ${String(path)}`;
+  return `${toolName} ${JSON.stringify(args)}`;
+}
+
+function findOrCreateTool(turn, event) {
+  const id = String(event.toolCallId || event.id || event.toolName || `tool_${turn.tools.length + 1}`);
+  let tool = turn.tools.find((item) => item.id === id);
+  if (!tool) {
+    tool = {
+      id,
+      ok: true,
+      cmd: summarizeToolCall(event.toolName || "tool", event.args),
+      time: "",
+      output: ""
+    };
+    turn.tools.push(tool);
+  } else if (event.toolName) {
+    tool.cmd = summarizeToolCall(event.toolName, event.args);
+  }
+  return tool;
+}
+
+function applyToolFiles(turn, event) {
+  if (!turn || !event) return;
+  const result = event.result || {};
+  const details = result.details || event.details || {};
+  const args = event.args || {};
+  const path = details.path || details.file || args.path || args.file;
+  if (path) {
+    const diff = details.diff || details.patch || "";
+    const content = typeof args.content === "string" ? args.content : "";
+    const additions = diff
+      ? parseDiffStats(diff).additions
+      : content ? content.split(/\r?\n/).length : 0;
+    const deletions = diff ? parseDiffStats(diff).deletions : 0;
+    const normalized = normalizeFile({
+      path: String(path),
+      diff,
+      additions,
+      deletions,
+      status: "modified"
+    });
+    const index = turn.files.findIndex((file) => file.path === normalized.path);
+    if (index >= 0) turn.files[index] = normalized;
+    else turn.files.push(normalized);
+  }
+  const explicitFiles = details.files || result.files || event.files;
+  if (explicitFiles) mergeTurnFiles(turn, normalizeFiles(explicitFiles));
+}
+
+function mergeTurnFiles(turn, files) {
+  if (!turn || !files?.length) return;
+  for (const file of files) {
+    const index = turn.files.findIndex((item) => item.path === file.path);
+    if (index >= 0) turn.files[index] = file;
+    else turn.files.push(file);
+  }
+}
+
+function handleEntryAppended(event) {
+  const entry = event.entry || event.data?.entry;
+  if (!entry?.id) return;
+  const conversation = activeRunTarget()?.conversation
+    || state.conversations.find((item) => item.sessionId && item.sessionId === event.sessionId)
+    || activeConv();
+  if (conversation) conversation.lastEntryId = String(entry.id);
+  if (!activeRun) return;
+  const target = activeRunTarget();
+  if (!target) return;
+  const role = entry.message?.role;
+  if (entry.type === "message" && role === "user") {
+    const entryText = contentText(entry.message.content);
+    if (!target.turn.entryId || !entryText || entryText === target.turn.user) {
+      target.turn.entryId = String(entry.id);
+      activeRun.entryId = String(entry.id);
+    }
+  } else if (entry.type === "message" && role === "assistant" && !target.turn.assistantEntryId) {
+    target.turn.assistantEntryId = String(entry.id);
+  }
+}
+
+function handleMessageStart(event) {
+  const target = activeRunTarget();
+  if (!target) return;
+  const { conversation, turn } = target;
+  const message = event.message;
+  if (message?.role === "assistant") {
+    activeRun.replyPrefix = String(turn.reply || "");
+    activeRun.messageText = contentText(message.content);
+    activeRun.thinkingPrefix = String(turn.thinking || "");
+    activeRun.thinkingText = extractMessageThinking(message);
+    if (activeRun.messageText) turn.reply = `${activeRun.replyPrefix}${activeRun.messageText}`;
+    if (activeRun.thinkingText) turn.thinking = `${activeRun.thinkingPrefix}${activeRun.thinkingText}`;
+    mergeTurnTools(turn, extractMessageTools(message));
+    scheduleStreamRender(conversation);
+  }
+}
+
+function handleMessageUpdate(event) {
+  const target = activeRunTarget();
+  if (!target) return;
+  const { conversation, turn } = target;
+  const update = event.assistantMessageEvent || event.update || {};
+  const updateType = update.type || event.updateType || "";
+  if (updateType === "text_delta" || event.type === "text_delta" || event.text_delta) {
+    const delta = update.delta ?? event.delta ?? event.text_delta ?? "";
+    if (delta) {
+      if (!activeRun.firstTokenAt) activeRun.firstTokenAt = performance.now();
+      activeRun.messageText = String(activeRun.messageText || "") + String(delta);
+      turn.reply = `${activeRun.replyPrefix || ""}${activeRun.messageText}`;
+    }
+  } else if (updateType === "thinking_delta" || event.type === "thinking_delta" || event.thinking) {
+    const delta = update.delta ?? event.delta ?? event.thinking ?? "";
+    if (delta) {
+      activeRun.thinkingText = String(activeRun.thinkingText || "") + String(delta);
+      turn.thinking = `${activeRun.thinkingPrefix || ""}${activeRun.thinkingText}`;
+    }
+  } else if (updateType === "toolcall_start") {
+    const toolId = update.id || update.toolCallId || `call_${turn.tools.length + 1}`;
+    const toolName = update.toolName || update.name || "tool";
+    if (!turn.tools.some((item) => item.id === toolId)) {
+      turn.tools.push({ id: toolId, ok: true, cmd: summarizeToolCall(toolName, {}), time: "", output: "" });
+    }
+  } else if (updateType === "toolcall_end" && update.toolCall) {
+    const tool = update.toolCall;
+    const toolId = tool.id || `call_${turn.tools.length + 1}`;
+    const match = turn.tools.find((item) => item.id === toolId);
+    if (match) match.cmd = summarizeToolCall(tool.name, tool.arguments);
+  }
+  applyUsageMetrics(conversation, event.usage || update.usage);
+  scheduleStreamRender(conversation);
+}
+
+function handleToolStart(event) {
+  const target = activeRunTarget();
+  if (!target) return;
+  findOrCreateTool(target.turn, event);
+  scheduleStreamRender(target.conversation);
+}
+
+function handleToolUpdate(event) {
+  const target = activeRunTarget();
+  if (!target) return;
+  const tool = findOrCreateTool(target.turn, event);
+  const partial = event.partialResult ?? event.result ?? event.output;
+  if (partial !== undefined) tool.output = stringifyToolValue(partial);
+  scheduleStreamRender(target.conversation);
+}
+
+function handleToolEnd(event) {
+  const target = activeRunTarget();
+  if (!target) return;
+  const tool = findOrCreateTool(target.turn, event);
+  tool.ok = !event.isError;
+  tool.time = event.durationMs != null ? fmtShortDuration(Number(event.durationMs) || 0) : tool.time;
+  if (event.result !== undefined) tool.output = stringifyToolValue(event.result);
+  applyToolFiles(target.turn, event);
+  scheduleStreamRender(target.conversation);
+}
+
+function handleQueueUpdate(event) {
+  const conversation = activeRunTarget()?.conversation || activeConv();
+  if (!conversation) return;
+  const existing = state.queue.filter((item) => item.conversationId === conversation.id);
+  const steering = Array.isArray(event.steering) ? event.steering : [];
+  const followUp = Array.isArray(event.followUp) ? event.followUp : [];
+  const next = [...steering, ...followUp].map((text, index) => {
+    const match = existing.find((item) => item.text === text);
+    return {
+      id: match?.id || `q_backend_${Date.now()}_${index}`,
+      conversationId: conversation.id,
+      text: String(text),
+      attachments: match?.attachments || [],
+      steering: index < steering.length
+    };
+  });
+  state.queue = state.queue.filter((item) => item.conversationId !== conversation.id).concat(next);
+  renderQueue();
+}
+
+function handleAgentEnd(event) {
+  const target = activeRunTarget();
+  if (!target) return;
+  const messages = Array.isArray(event.messages) ? event.messages : [];
+  const lastAssistant = [...messages].reverse().find((message) => message?.role === "assistant");
+  if (lastAssistant) {
+    const text = contentText(lastAssistant.content);
+    if (text && text !== activeRun.messageText) {
+      const currentReply = String(target.turn.reply || "");
+      const partial = String(activeRun.messageText || "");
+      activeRun.replyPrefix = partial && currentReply.endsWith(partial)
+        ? currentReply.slice(0, currentReply.length - partial.length)
+        : currentReply;
+      activeRun.messageText = text;
+      applyAssistantMessage(target.turn, lastAssistant);
+    }
+  }
+  scheduleStreamRender(target.conversation);
+}
+
+function handleChatEvent(event) {
+  if (!event || typeof event !== "object") return;
+  switch (event.type) {
+    case "bridge_ready":
+      syncBridgeStatus(event.status || {}, true);
+      break;
+    case "bridge_status":
+      syncBridgeStatus(event);
+      if (event.status === "exited" && activeRun) {
+        const target = activeRunTarget();
+        if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
+      }
+      break;
+    case "agent_start":
+      if (activeRun) {
+        activeRun.started = true;
+        const target = activeRunTarget();
+        if (target) {
+          target.conversation.running = true;
+          if (target.conversation.id === state.activeConvId) setRunningUI(true);
+        }
+      }
+      break;
+    case "message_start":
+      handleMessageStart(event);
+      break;
+    case "message_update":
+      handleMessageUpdate(event);
+      break;
+    case "message_end":
+      if (event.message?.role === "assistant") {
+        const target = activeRunTarget();
+        if (target) {
+          applyAssistantMessage(target.turn, event.message);
+          scheduleStreamRender(target.conversation);
+        }
+      }
+      break;
+    case "entry_appended":
+      handleEntryAppended(event);
+      break;
+    case "tool_execution_start":
+      handleToolStart(event);
+      break;
+    case "tool_execution_update":
+      handleToolUpdate(event);
+      break;
+    case "tool_execution_end":
+      handleToolEnd(event);
+      break;
+    case "agent_end":
+      handleAgentEnd(event);
+      break;
+    case "agent_settled":
+      if (activeRun) {
+        const target = activeRunTarget();
+        if (target) finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
+      }
+      break;
+    case "queue_update":
+      handleQueueUpdate(event);
+      break;
+    case "input":
+      if (activeRun && !activeRun.started) activeRun.started = true;
+      break;
+    case "extension_ui_request":
+      handleExtensionUIRequest(event);
+      break;
+    case "extension_error":
+      showToast(String(event.error || "Extension error"), "danger", 2400);
+      break;
+    default:
+      break;
+  }
+}
+
+function finalizeActiveRun(conversation, turn, options = {}) {
+  if (!conversation) return;
+  const run = activeRun;
+  conversation.running = false;
+  conversation.pending = false;
+  if (turn) {
+    turn.pending = false;
+    if (options.aborted && !String(turn.reply || "").trim()) turn.reply = t("interrupted");
+    if (options.error && !String(turn.reply || "").trim()) turn.reply = `> ${options.error}`;
+    if (run) turn.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
+  }
+  if (run && run.conversationId === conversation.id) {
+    activeRun = null;
+  }
+  if (state.backendOnline) {
+    state.queue = state.queue.filter((item) => item.conversationId !== conversation.id);
+    renderQueue();
+  }
+  if (conversation.id === state.activeConvId) {
+    setRunningUI(false);
+    renderMessages();
+    renderTopbar();
+    const scroller = $("messagesScroll");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  } else {
+    conversation.unread = true;
+  }
+  renderSidebar();
+  renderRightPanel();
+  if (!state.backendOnline) drainQueue(conversation);
+}
+
+function openExtensionDialog(request = {}) {
+  return new Promise((resolve) => {
+    const method = String(request.method || request.kind || "confirm");
+    const options = Array.isArray(request.options) ? request.options.map(String) : [];
+    const hasText = method === "input" || method === "editor";
+    const isEditor = method === "editor";
+    const overlay = document.createElement("div");
+    overlay.className = "dialog-overlay";
+    overlay.tabIndex = -1;
+    overlay.innerHTML = `
+      <div class="dialog-card extension-ui-card" role="dialog" aria-modal="true">
+        <div class="dialog-head">${escapeHtml(request.title || t("confirm"))}</div>
+        <div class="dialog-body">
+          ${request.message ? `<div class="extension-ui-message">${escapeHtml(request.message)}</div>` : ""}
+          ${method === "select" ? `<div class="extension-ui-options">${options.map((option) => `<button class="extension-ui-option" type="button" data-extension-option="${escapeAttr(option)}">${escapeHtml(option)}</button>`).join("")}</div>` : ""}
+          ${hasText ? (isEditor
+            ? `<textarea id="extensionUiInput" class="extension-ui-input" placeholder="${escapeAttr(request.placeholder || "")}">${escapeHtml(request.prefill || request.value || "")}</textarea>`
+            : `<input id="extensionUiInput" class="extension-ui-input" value="${escapeAttr(request.value || request.prefill || "")}" placeholder="${escapeAttr(request.placeholder || "")}" />`) : ""}
+        </div>
+        <div class="dialog-actions">
+          <button class="secondary-btn" type="button" data-extension-cancel>${t("cancel")}</button>
+          ${method === "select" ? "" : `<button class="primary-btn" type="button" data-extension-ok>${t("confirm")}</button>`}
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector("#extensionUiInput");
+    const finish = (response) => {
+      overlay.remove();
+      resolve(response);
+    };
+    overlay.querySelector("[data-extension-cancel]").onclick = () => finish({ cancelled: true });
+    overlay.querySelector("[data-extension-ok]")?.addEventListener("click", () => {
+      if (method === "confirm") finish({ confirmed: true });
+      else finish({ value: input?.value ?? "" });
+    });
+    overlay.querySelectorAll("[data-extension-option]").forEach((button) => {
+      button.onclick = () => finish({ value: button.dataset.extensionOption });
+    });
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) finish({ cancelled: true });
+    });
+    overlay.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish({ cancelled: true });
+      } else if (event.key === "Enter" && !isEditor) {
+        event.preventDefault();
+        overlay.querySelector("[data-extension-ok]")?.click();
+      }
+    });
+    setTimeout(() => (input || overlay.querySelector(".extension-ui-option") || overlay.querySelector("[data-extension-ok]") || overlay).focus(), 0);
+  });
+}
+
+async function replyExtensionUI(id, response) {
+  await API.request("/api/chat/ui/reply", {
+    method: "POST",
+    timeout: 15000,
+    body: { id, ...response }
+  });
+}
+
+function handleExtensionUIRequest(rawEvent) {
+  const request = rawEvent.ui_request && typeof rawEvent.ui_request === "object"
+    ? {
+        ...rawEvent.ui_request,
+        method: rawEvent.ui_request.method || rawEvent.ui_request.kind
+      }
+    : rawEvent;
+  const id = String(request.id || rawEvent.id || "");
+  const method = String(request.method || request.kind || "");
+  if (!id || !method || handledExtensionRequests.has(id)) return;
+  handledExtensionRequests.add(id);
+
+  if (method === "notify") {
+    const kind = String(request.notifyType || "info");
+    showToast(request.message || "", kind === "error" ? "danger" : "info", 2600);
+    return;
+  }
+  if (method === "setStatus") {
+    state.extensionStatuses = state.extensionStatuses || {};
+    if (request.statusText == null) delete state.extensionStatuses[request.statusKey];
+    else state.extensionStatuses[request.statusKey] = String(request.statusText);
+    return;
+  }
+  if (method === "setWidget") {
+    state.extensionWidgets = state.extensionWidgets || {};
+    if (request.widgetLines == null) delete state.extensionWidgets[request.widgetKey];
+    else state.extensionWidgets[request.widgetKey] = Array.isArray(request.widgetLines) ? request.widgetLines : [];
+    return;
+  }
+  if (method === "setTitle") {
+    if (request.title) document.title = String(request.title);
+    return;
+  }
+  if (method === "set_editor_text") {
+    const input = $("composerInput");
+    if (input) {
+      input.value = String(request.text || "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return;
+  }
+  if (!["select", "confirm", "input", "editor"].includes(method)) return;
+
+  extensionUIChain = extensionUIChain.then(async () => {
+    const response = await openExtensionDialog({ ...request, method });
+    try {
+      await replyExtensionUI(id, response);
+    } catch (error) {
+      handledExtensionRequests.delete(id);
+      showToast(t("extensionUiReplyFailed", { message: error?.message || String(error) }), "danger", 2400);
+    }
+  }).catch((error) => {
+    handledExtensionRequests.delete(id);
+    showToast(t("extensionUiReplyFailed", { message: error?.message || String(error) }), "danger", 2400);
+  });
+}
+
+function dispatchTurn(conversation, text, attachments = []) {
+  const turnId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const turn = {
+    id: turnId,
+    entryId: "",
+    assistantEntryId: "",
+    anchor: t("taskAnchor", { title: String(text || t("imageMessage")).slice(0, 36) }),
+    duration: t("running"),
+    user: text,
+    thinking: "",
+    tools: [],
+    reply: "",
+    files: [],
+    images: attachments.map((attachment) => ({ url: attachment.url, name: attachment.name })),
+    pending: true
+  };
+  conversation.turns.push(turn);
+  conversation.running = true;
+  conversation.cancelled = false;
+  conversation.runToken = (conversation.runToken || 0) + 1;
+  const token = conversation.runToken;
+  if (conversation.id === state.activeConvId) {
+    setRunningUI(true);
+    renderMessages();
+    $("messagesScroll").scrollTop = $("messagesScroll").scrollHeight;
+  }
+  renderSidebar();
+  renderTopbar();
+  void requestChatReply(conversation, turn, text, attachments, token);
+}
+
+function applyLocalReply(conversation, turn, text, startedAt) {
+  turn.thinking = `Skills: ${state.selectedSkills.join(", ") || "—"} · ${t("authModeTitle")}: ${authModeLabels()[state.authModeIndex] || ""}`;
+  turn.tools = [
+    { ok: true, cmd: "pi --mode rpc (local preview)", time: "0.8s", output: "" }
+  ];
+  turn.reply = t("localReply", { text });
+  turn.files = [
+    normalizeFile({ path: "preview/app.js", additions: 24, deletions: 6, diff: "@@ -1,3 +1,8 @@\n+ API-first chat dispatch\n+ Graceful local reply\n- Legacy timer-only path\n" })
+  ];
+  turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
+  turn.pending = false;
+  conversation.metrics = conversation.metrics || {};
+  conversation.metrics.ttft = "0.9s";
+  conversation.metrics.tps = "182 token/s";
+  conversation.metrics.totalTok = fmtTok((parseInt(String(conversation.metrics.totalTok || "0").replace(/[^\d]/g, ""), 10) || 0) + 640);
+}
+
+async function requestChatReply(conversation, turn, text, attachments, token) {
+  const startedAt = performance.now();
+  if (!state.backendOnline) {
+    await delay(700);
+    if (conversation.runToken !== token) return;
+    applyLocalReply(conversation, turn, text, startedAt);
+    finalizeActiveRun(conversation, turn);
+    return;
+  }
+
+  const ready = await ensureChatStream();
+  if (conversation.runToken !== token) return;
+  if (!ready) {
+    const message = t("streamUnavailable");
+    turn.pending = false;
+    turn.reply = `> ${message}`;
+    turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
+    conversation.running = false;
+    if (conversation.id === state.activeConvId) setRunningUI(false);
+    renderAll();
+    showToast(message, "danger", 2200);
+    return;
+  }
+
+  activeRun = {
+    conversationId: conversation.id,
+    turnId: turn.id,
+    startedAt,
+    entryId: turn.entryId || "",
+    replyPrefix: String(turn.reply || ""),
+    messageText: "",
+    thinkingPrefix: String(turn.thinking || ""),
+    thinkingText: "",
+    firstTokenAt: null,
+    started: false
+  };
+  try {
+    const response = await API.request("/api/chat/send", {
+      method: "POST",
+      timeout: 30000,
+      body: buildChatPayload(conversation, text, attachments)
+    });
+    if (conversation.runToken !== token) return;
+    syncConversationSession(conversation, response);
+    if (activeRun) {
+      if (response?.sessionId) activeRun.sessionId = response.sessionId;
+      if (response?.sessionPath) activeRun.sessionPath = response.sessionPath;
+    }
+    if (response?.disposition === "handled") {
+      setTimeout(() => {
+        if (activeRun && !activeRun.started && activeRun.conversationId === conversation.id) {
+          finalizeActiveRun(conversation, turn);
+        }
+      }, 400);
+    }
+  } catch (error) {
+    if (conversation.runToken !== token) return;
+    const message = t("sendFailed", { message: error?.message || String(error) });
+    if (activeRun?.conversationId === conversation.id && activeRun.turnId === turn.id) activeRun = null;
+    turn.pending = false;
+    turn.reply = `> ${message}`;
+    turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
+    conversation.running = false;
+    if (conversation.id === state.activeConvId) setRunningUI(false);
+    renderAll();
+    showToast(message, "danger", 2600);
+  }
+}
+
+function drainQueue(conversation) {
+  if (state.backendOnline) return;
+  setTimeout(() => {
+    if (conversation.running) return;
+    const index = state.queue.findIndex((item) => item.conversationId === conversation.id);
+    if (index === -1) return;
+    const [item] = state.queue.splice(index, 1);
+    renderQueue();
+    dispatchTurn(conversation, item.text, item.attachments || []);
+  }, 260);
+}
+
+async function sendSteer(conversation, text, attachments = []) {
+  const ready = await ensureChatStream();
+  if (!ready) throw new Error(t("streamUnavailable"));
+  return API.request("/api/chat/steer", {
+    method: "POST",
+    timeout: 30000,
+    body: buildChatPayload(conversation, text, attachments)
+  });
+}
+
+async function queueFollowUp(conversation, text, attachments = []) {
+  const item = {
+    id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    conversationId: conversation.id,
+    text,
+    attachments
+  };
+  state.queue.push(item);
+  renderQueue();
+  if (!state.backendOnline) {
+    showToast(t("queued"), "info", 1400);
+    return;
+  }
+  try {
+    const ready = await ensureChatStream();
+    if (!ready) throw new Error(t("streamUnavailable"));
+    const response = await API.request("/api/chat/send", {
+      method: "POST",
+      timeout: 30000,
+      body: buildChatPayload(conversation, text, attachments, { streamingBehavior: "followUp" })
+    });
+    syncConversationSession(conversation, response);
+    showToast(t("queued"), "info", 1400);
+  } catch (error) {
+    state.queue = state.queue.filter((entry) => entry.id !== item.id);
+    renderQueue();
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function stopConversation(conversation) {
+  if (!conversation || !conversation.running) return;
+  const run = activeRun?.conversationId === conversation.id ? activeRun : null;
+  const last = conversation.turns[conversation.turns.length - 1];
+  if (!state.backendOnline) {
+    conversation.running = false;
+    conversation.cancelled = true;
+    conversation.runToken = (conversation.runToken || 0) + 1;
+    if (last?.pending) {
+      last.pending = false;
+      if (!last.reply) last.reply = t("interrupted");
+      last.duration = t("seconds", { seconds: 1 });
+    }
+    setRunningUI(false);
+    renderAll();
+    showToast(t("stopped"), "info", 1500);
+    return;
+  }
+  conversation.running = false;
+  conversation.cancelled = true;
+  if (last?.pending) {
+    last.pending = false;
+    if (!last.reply) last.reply = t("interrupted");
+    if (run) last.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
+  }
+  if (conversation.id === state.activeConvId) setRunningUI(false);
+  renderMessages();
+  renderSidebar();
+  try {
+    await API.request("/api/chat/abort", {
+      method: "POST",
+      timeout: 35000,
+      body: {
+        sessionId: conversation.sessionId || "",
+        sessionPath: conversation.sessionPath || ""
+      }
+    });
+    if (run && activeRun === run) activeRun = null;
+    showToast(t("stopped"), "info", 1500);
+  } catch (error) {
+    conversation.cancelled = false;
+    conversation.running = true;
+    if (last) {
+      last.pending = true;
+      if (last.reply === t("interrupted")) last.reply = "";
+    }
+    if (conversation.id === state.activeConvId) setRunningUI(true);
+    renderAll();
+    showToast(t("abortFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+function handleSend() {
+  const conversation = activeConv();
+  const input = $("composerInput");
+  const text = input.value.trim();
+  const attachments = state.attachments.slice();
+  if (!text && !attachments.length) {
+    if (conversation?.running) stopConversation(conversation);
+    return;
+  }
+  input.value = "";
+  input.style.height = "";
+  state.attachments = [];
+  renderAttachments();
+  $("slashPopover").hidden = true;
+  $("atPopover").hidden = true;
+  const finalText = text || t("imageMessage");
+  if (conversation.running) {
+    void queueFollowUp(conversation, finalText, attachments);
+  } else {
+    dispatchTurn(conversation, finalText, attachments);
+  }
+}
+
+async function steerComposer() {
+  const conversation = activeConv();
+  const input = $("composerInput");
+  const text = input.value.trim();
+  if (!text) return;
+  if (!conversation.running) {
+    handleSend();
+    return;
+  }
+  const attachments = state.attachments.slice();
+  input.value = "";
+  input.style.height = "";
+  state.attachments = [];
+  renderAttachments();
+  if (!state.backendOnline) {
+    conversation.runToken = (conversation.runToken || 0) + 1;
+    conversation.running = false;
+    const last = conversation.turns[conversation.turns.length - 1];
+    if (last?.pending) {
+      last.pending = false;
+      if (!last.reply) last.reply = t("interrupted");
+    }
+    dispatchTurn(conversation, text, attachments);
+    renderAll();
+    showToast(t("steered"), "success", 1400);
+    return;
+  }
+  try {
+    await sendSteer(conversation, text, attachments);
+    showToast(t("steered"), "success", 1400);
+  } catch (error) {
+    if (!input.value) {
+      input.value = text;
+      state.attachments = attachments;
+      renderAttachments();
+    }
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Attachments                                                                */
+/* -------------------------------------------------------------------------- */
+
+function renderAttachments() {
+  const strip = $("attachmentStrip");
+  if (!strip) return;
+  strip.hidden = state.attachments.length === 0;
+  strip.innerHTML = "";
+  state.attachments.forEach((attachment) => {
+    const chip = document.createElement("div");
+    chip.className = "attachment-chip";
+    chip.innerHTML = `<img src="${escapeAttr(attachment.url)}" alt="" /><span class="attachment-name">${escapeHtml(attachment.name)}</span><button class="attachment-remove" type="button" data-tt-key="remove" aria-label="remove">×</button>`;
+    chip.querySelector("button").onclick = () => {
+      state.attachments = state.attachments.filter((item) => item.id !== attachment.id);
+      renderAttachments();
+    };
+    strip.appendChild(chip);
+  });
+}
+
+function addImageFiles(files) {
+  const images = Array.from(files || []).filter((file) => file.type?.startsWith("image/"));
+  if (!images.length) return;
+  for (const file of images) {
+    const attachment = {
+      id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name: file.name || "image",
+      type: file.type,
+      mimeType: file.type || "image/png",
+      data: "",
+      url: URL.createObjectURL(file)
+    };
+    state.attachments.push(attachment);
+    const reader = new FileReader();
+    reader.onload = () => {
+      attachment.data = typeof reader.result === "string" ? reader.result : "";
+    };
+    reader.readAsDataURL(file);
+  }
+  renderAttachments();
+  showToast(t("imageAttached"), "info", 1200);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Composer popovers                                                          */
+/* -------------------------------------------------------------------------- */
+
+function currentToken(input) {
+  const value = input.value;
+  const caret = input.selectionStart ?? value.length;
+  const left = value.slice(0, caret);
+  const match = left.match(/(^|\s)([/@])([^\s/@]*)$/);
+  if (!match) return null;
+  return {
+    type: match[2],
+    query: match[3],
+    start: left.length - match[0].length + match[1].length,
+    end: caret
+  };
+}
+
+function replaceToken(input, token, replacement) {
+  const value = input.value;
+  input.value = `${value.slice(0, token.start)}${replacement}${value.slice(token.end)}`;
+  const caret = token.start + replacement.length;
+  input.setSelectionRange(caret, caret);
+  input.focus();
+}
+
+function renderSlashPopover(query = "") {
+  const popover = $("slashPopover");
+  const needle = query.toLowerCase();
+  const commands = state.slashCommands.filter((command) =>
+    command.cmd.toLowerCase().includes(needle) || String(command.desc || "").toLowerCase().includes(needle)
+  );
+  popover.hidden = commands.length === 0;
+  popover.innerHTML = commands.map((command, index) => `
+    <button class="nav-item" type="button" data-slash="${escapeAttr(command.cmd)}" data-index="${index}">
+      <span style="font-family:var(--mono);font-weight:600">${escapeHtml(command.cmd)}</span>
+      <span style="font-size:11.5px;color:var(--muted)">${escapeHtml(slashDescription(command))}</span>
+    </button>`).join("");
+  popover.querySelectorAll("[data-slash]").forEach((button) => {
+    button.onclick = () => {
+      const token = currentToken($("composerInput"));
+      if (token) replaceToken($("composerInput"), token, `${button.dataset.slash} `);
+      popover.hidden = true;
+    };
+  });
+  state.slashIndex = Math.min(state.slashIndex || 0, Math.max(0, commands.length - 1));
+  const buttons = Array.from(popover.querySelectorAll("[data-slash]"));
+  buttons.forEach((button, index) => button.style.background = index === state.slashIndex ? "var(--sunken)" : "");
+}
+
+function slashDescription(command) {
+  const map = {
+    "/compact": ["压缩当前会话上下文", "Compact the conversation context"],
+    "/fork": ["从当前节点创建分支会话", "Fork the conversation from here"],
+    "/clear": ["清空当前对话视图", "Clear the conversation view"],
+    "/dream": ["触发 memlog 睡眠期记忆巩固", "Run memlog sleep consolidation"]
+  };
+  const entry = map[command.cmd];
+  return entry ? entry[state.language === "en" ? 1 : 0] : command.desc || "";
+}
+
+function availableFilePaths() {
+  const set = new Set();
+  for (const file of state.files) set.add(file.path);
+  for (const file of activeFiles()) set.add(file.path);
+  return Array.from(set).filter(Boolean);
+}
+
+function renderAtPopover(query = "") {
+  const popover = $("atPopover");
+  const needle = query.toLowerCase();
+  const files = availableFilePaths().filter((path) => path.toLowerCase().includes(needle)).slice(0, 40);
+  popover.hidden = files.length === 0;
+  popover.innerHTML = files.map((path, index) => `
+    <button class="nav-item" type="button" data-at-path="${escapeAttr(path)}" data-index="${index}">
+      <span style="font-family:var(--mono);font-size:12px">${escapeHtml(path)}</span>
+    </button>`).join("");
+  popover.querySelectorAll("[data-at-path]").forEach((button) => {
+    button.onclick = () => {
+      const token = currentToken($("composerInput"));
+      if (token) replaceToken($("composerInput"), token, `@${button.dataset.atPath} `);
+      popover.hidden = true;
+    };
+  });
+  state.atIndex = Math.min(state.atIndex || 0, Math.max(0, files.length - 1));
+  Array.from(popover.querySelectorAll("[data-at-path]")).forEach((button, index) => {
+    button.style.background = index === state.atIndex ? "var(--sunken)" : "";
+  });
+}
+
+function closePopovers(exceptId = "") {
+  for (const id of ["addPopover", "authPopover", "skillsPopover", "ctxPopover", "modelPopover", "slashPopover", "atPopover"]) {
+    if (id !== exceptId) {
+      const element = $(id);
+      if (element) element.hidden = true;
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Global search                                                              */
+/* -------------------------------------------------------------------------- */
+
+const searchState = { results: [], index: 0, timer: null, seq: 0 };
+
+function openSearch() {
+  const overlay = $("globalSearch");
+  overlay.hidden = false;
+  $("searchInput").value = "";
+  searchState.results = [];
+  searchState.index = 0;
+  renderSearchResults("", null);
+  setTimeout(() => $("searchInput").focus(), 0);
+}
+
+function closeSearch() {
+  $("globalSearch").hidden = true;
+}
+
+function localMemlogSearch(query) {
+  const needle = query.toLowerCase();
+  const hits = [];
+  for (const conversation of state.conversations) {
+    if (conversation.archived) continue;
+    for (const turn of conversation.turns) {
+      const source = `${turn.user || ""}\n${turn.reply || ""}\n${turn.thinking || ""}`;
+      const position = source.toLowerCase().indexOf(needle);
+      if (position === -1) continue;
+      const start = Math.max(0, position - 38);
+      const end = Math.min(source.length, position + needle.length + 72);
+      hits.push({
+        id: `${conversation.id}:${turn.id}`,
+        conversationId: conversation.id,
+        title: conversation.title,
+        snippet: source.slice(start, end).replace(/\s+/g, " ").trim(),
+        date: ""
+      });
+    }
+  }
+  return hits.slice(0, 12);
+}
+
+async function searchMemlog(query) {
+  try {
+    let data;
+    try {
+      data = await API.request(`/api/memlog/search?q=${encodeURIComponent(query)}&limit=12`, { timeout: 1800 });
+    } catch {
+      data = await API.request("/api/memlog/search", {
+        method: "POST",
+        body: { query, q: query, limit: 12 },
+        timeout: 1800
+      });
+    }
+    const source = data?.results || data?.hits || data?.items || data?.matches || data?.data || data;
+    if (!Array.isArray(source)) return null;
+    return source.map((item, index) => ({
+      id: String(item.id || item.sessionId || item.conversationId || `hit_${index}`),
+      conversationId: item.conversationId || item.sessionId || item.session || "",
+      title: item.title || item.sessionTitle || item.project || "",
+      snippet: item.snippet || item.text || item.content || item.match || "",
+      date: item.date || item.timestamp || ""
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function renderSearchResults(query, memlogResults) {
+  const container = $("searchResults");
+  const needle = query.toLowerCase();
+  const conversations = query
+    ? state.conversations.filter((conversation) => !conversation.archived && conversation.title.toLowerCase().includes(needle)).slice(0, 8)
+    : state.conversations.filter((conversation) => !conversation.archived).slice(0, 6);
+  const projects = state.projects.filter((project) =>
+    !query || project.name.toLowerCase().includes(needle) || project.path.toLowerCase().includes(needle)
+  ).slice(0, 8);
+  const memlog = query ? (memlogResults ?? localMemlogSearch(query)) : [];
+  const results = [];
+  let html = "";
+
+  html += `<div class="search-group-title">${query ? t("searchConversations") : t("recent")}</div>`;
+  if (conversations.length) {
+    html += conversations.map((conversation) => {
+      const result = { type: "conversation", id: conversation.id };
+      results.push(result);
+      const project = state.projects.find((item) => item.id === conversation.projectId);
+      return `<button class="search-result" type="button" data-result="${results.length - 1}">
+        <span class="search-result-main">
+          <span class="search-result-title">${escapeHtml(conversation.title)}</span>
+          <span class="search-result-sub">${escapeHtml(project?.path || t("noProject"))}</span>
+        </span>
+        <span class="search-result-kind">${t("searchConversations")}</span>
+      </button>`;
+    }).join("");
+  } else {
+    html += `<div class="search-empty">${t("searchNoResults")}</div>`;
+  }
+
+  html += `<div class="search-group-title">${t("searchProjects")}</div>`;
+  if (projects.length) {
+    html += projects.map((project) => {
+      results.push({ type: "project", id: project.id });
+      return `<button class="search-result" type="button" data-result="${results.length - 1}">
+        <span class="search-result-main">
+          <span class="search-result-title">${escapeHtml(project.name)}</span>
+          <span class="search-result-sub" style="font-family:var(--mono)">${escapeHtml(project.path)}</span>
+        </span>
+        <span class="search-result-kind">${t("searchProjects")}</span>
+      </button>`;
+    }).join("");
+  } else {
+    html += `<div class="search-empty">${t("searchNoResults")}</div>`;
+  }
+
+  if (query) {
+    html += `<div class="search-group-title">${t("searchMemlog")}</div>`;
+    if (memlog.length) {
+      html += memlog.slice(0, 12).map((hit) => {
+        results.push({ type: "memlog", hit });
+        return `<button class="search-result" type="button" data-result="${results.length - 1}">
+          <span class="search-result-main">
+            <span class="search-result-title">${escapeHtml(hit.title || hit.conversationId || t("searchMemlog"))}</span>
+            <span class="search-result-sub">${escapeHtml(hit.snippet || "")}</span>
+          </span>
+          <span class="search-result-kind">memlog</span>
+        </button>`;
+      }).join("");
+    } else {
+      html += `<div class="search-empty">${t("searchNoResults")}</div>`;
+    }
+  }
+
+  container.innerHTML = html;
+  searchState.results = results;
+  searchState.index = 0;
+  container.querySelectorAll("[data-result]").forEach((button) => {
+    button.onclick = () => activateSearchResult(searchState.results[Number(button.dataset.result)]);
+  });
+  updateSearchFocus();
+}
+
+function updateSearchFocus() {
+  const buttons = $$("#searchResults .search-result");
+  buttons.forEach((button, index) => button.classList.toggle("focused", index === searchState.index));
+  buttons[searchState.index]?.scrollIntoView({ block: "nearest" });
+}
+
+function activateSearchResult(result) {
+  if (!result) return;
+  if (result.type === "conversation") {
+    selectConversation(result.id);
+    closeSearch();
+  } else if (result.type === "project") {
+    const project = state.projects.find((item) => item.id === result.id);
+    if (project) openProject(project);
+    closeSearch();
+  } else if (result.type === "memlog") {
+    const hit = result.hit;
+    const conversation = state.conversations.find((item) =>
+      item.id === hit.conversationId || item.id === hit.id || item.title === hit.title
+    );
+    if (conversation) {
+      selectConversation(conversation.id);
+    } else {
+      const input = $("composerInput");
+      input.value = `> ${hit.snippet || ""}\n\n${input.value}`;
+      input.focus();
+    }
+    closeSearch();
+    showToast(t("quoted"), "info", 1400);
+  }
+}
+
+function runSearch() {
+  const query = $("searchInput").value.trim();
+  clearTimeout(searchState.timer);
+  if (!query) {
+    renderSearchResults("", null);
+    return;
+  }
+  const seq = ++searchState.seq;
+  searchState.timer = setTimeout(async () => {
+    const memlog = await searchMemlog(query);
+    if (seq !== searchState.seq) return;
+    renderSearchResults(query, memlog);
+  }, 160);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Event binding                                                              */
+/* -------------------------------------------------------------------------- */
+
+function bindEvents() {
+  $("btnToggleLeft").onclick = () => $("app").classList.toggle("left-collapsed");
+  $("btnToggleRight").onclick = () => $("app").classList.toggle("right-collapsed");
+  if ($("btnRightFiles")) $("btnRightFiles").onclick = () => {
+    $("app").classList.remove("right-collapsed");
+    renderRightPanel();
+  };
+  $("btnTopConvMore").onclick = (event) => {
+    event.stopPropagation();
+    openConvMenu(activeConv(), event.currentTarget);
+  };
+  $("btnWinMin").onclick = () => windowAction("minimize");
+  $("btnWinMax").onclick = () => windowAction("maximize");
+  $("btnWinClose").onclick = () => windowAction("close");
+
+  $("btnNewChat").onclick = () => newChat();
+  $("btnSortProjects").onclick = () => {
+    state.projectSortMode = state.projectSortMode === "manual" ? "name" : "manual";
+    renderSidebar();
+  };
+  $("btnNewProject").onclick = () => openEditProjectModal(null);
+  $("btnCloseProject").onclick = () => { $("modalProject").hidden = true; };
+  $("btnBrowseProjectPath").onclick = browseProjectDirectory;
+  $("btnCreateProject").onclick = () => {
+    const name = $("inpProjName").value.trim();
+    const path = $("inpProjPath").value.trim();
+    if (!name || !path) return;
+    const editId = $("modalProject").dataset.editId;
+    if (editId) {
+      const target = state.projects.find((p) => p.id === editId);
+      if (target) {
+        target.name = name;
+        target.path = path;
+      }
+      $("modalProject").dataset.editId = "";
+      $("modalProject").hidden = true;
+      renderSidebar();
+      renderTopbar();
+      showToast("项目设置已保存", "success", 1400);
+      return;
+    }
+    state.projects.push({ id: `p_${Date.now()}`, name, path });
+    state.activeProjectId = state.projects[state.projects.length - 1].id;
+    $("inpProjName").value = "";
+    $("inpProjPath").value = "";
+    $("modalProject").hidden = true;
+    renderSidebar();
+    showToast(t("projectCreated"), "success", 1400);
+  };
+  $("modalProject").addEventListener("click", (event) => {
+    if (event.target === $("modalProject")) $("modalProject").hidden = true;
+  });
+
+  $("btnOpenSettings").onclick = () => openSettings();
+  $("btnCloseSettings").onclick = () => {
+    $("modalSettings").hidden = true;
+    $("heatTooltip").hidden = true;
+  };
+  $("modalSettings").addEventListener("click", (event) => {
+    if (event.target === $("modalSettings")) {
+      $("modalSettings").hidden = true;
+      $("heatTooltip").hidden = true;
+    }
+  });
+  $$("[data-stab]").forEach((button) => {
+    button.onclick = () => {
+      state.activeSettingTab = button.dataset.stab;
+      renderSettingsPane();
+      if (state.activeSettingTab === "models") loadModels().catch(() => {});
+      if (state.activeSettingTab === "usage") loadHeatmap(state.heatmapRange).catch(() => {});
+    };
+  });
+
+  $("btnAddAttach").onclick = (event) => {
+    event.stopPropagation();
+    closePopovers("addPopover");
+    $("addPopover").hidden = !$("addPopover").hidden;
+  };
+  $("btnAuthMode").onclick = (event) => {
+    event.stopPropagation();
+    closePopovers("authPopover");
+    $("authPopover").hidden = !$("authPopover").hidden;
+  };
+  $("btnModelPicker").onclick = (event) => {
+    event.stopPropagation();
+    closePopovers("modelPopover");
+    $("modelPopover").hidden = !$("modelPopover").hidden;
+  };
+  $("btnSkillsWand").onclick = (event) => {
+    event.stopPropagation();
+    closePopovers("skillsPopover");
+    $("skillsPopover").hidden = !$("skillsPopover").hidden;
+  };
+  $("btnCtxRing").onclick = (event) => {
+    event.stopPropagation();
+    const tip = $("ctxHoverTip");
+    if (tip) tip.hidden = true;
+    closePopovers("ctxPopover");
+    $("ctxPopover").hidden = !$("ctxPopover").hidden;
+  };
+  $("btnCtxRing").onmouseenter = () => {
+    const tip = $("ctxHoverTip");
+    if (tip && $("ctxPopover").hidden) tip.hidden = false;
+  };
+  $("btnCtxRing").onmouseleave = () => {
+    const tip = $("ctxHoverTip");
+    if (tip) tip.hidden = true;
+  };
+  $("btnWorktreeToggle").onclick = () => {
+    state.worktreeEnabled = !state.worktreeEnabled;
+    scheduleSettingsSave();
+    renderSkills();
+    renderAddMenu();
+  };
+  $("btnSend").onclick = () => {
+    const conversation = activeConv();
+    if (conversation?.running) stopConversation(conversation);
+    else handleSend();
+  };
+  $("imageFileInput").onchange = (event) => {
+    addImageFiles(event.target.files);
+    event.target.value = "";
+  };
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".popover") && !event.target.closest(".toolbar-group")) closePopovers();
+    if (!event.target.closest("#convCtxMenu") && !event.target.closest('[data-quick="more"]') && !event.target.closest("#btnTopConvMore")) {
+      $("convCtxMenu").hidden = true;
+    }
+    if (!event.target.closest("#fileCtxMenu")) $("fileCtxMenu").hidden = true;
+    if (!event.target.closest(".ui-select")) {
+      $$(".ui-select-menu").forEach((menu) => { menu.hidden = true; });
+    }
+  });
+
+  const composer = $("composerInput");
+  composer.addEventListener("input", () => {
+    composer.style.height = "auto";
+    composer.style.height = `${Math.min(composer.scrollHeight, 180)}px`;
+    const token = currentToken(composer);
+    if (token?.type === "/") {
+      state.slashIndex = 0;
+      renderSlashPopover(token.query);
+      $("atPopover").hidden = true;
+    } else if (token?.type === "@") {
+      state.atIndex = 0;
+      renderAtPopover(token.query);
+      $("slashPopover").hidden = true;
+    } else {
+      $("slashPopover").hidden = true;
+      $("atPopover").hidden = true;
+    }
+  });
+  composer.addEventListener("keydown", (event) => {
+    if (!$("slashPopover").hidden) {
+      const buttons = $$("#slashPopover [data-slash]");
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        state.slashIndex = Math.min(state.slashIndex + 1, buttons.length - 1);
+        buttons.forEach((button, index) => button.style.background = index === state.slashIndex ? "var(--sunken)" : "");
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        state.slashIndex = Math.max(state.slashIndex - 1, 0);
+        buttons.forEach((button, index) => button.style.background = index === state.slashIndex ? "var(--sunken)" : "");
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        buttons[state.slashIndex]?.click();
+        return;
+      }
+    }
+    if (!$("atPopover").hidden) {
+      const buttons = $$("#atPopover [data-at-path]");
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        state.atIndex = Math.min(state.atIndex + 1, buttons.length - 1);
+        buttons.forEach((button, index) => button.style.background = index === state.atIndex ? "var(--sunken)" : "");
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        state.atIndex = Math.max(state.atIndex - 1, 0);
+        buttons.forEach((button, index) => button.style.background = index === state.atIndex ? "var(--sunken)" : "");
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        buttons[state.atIndex]?.click();
+        return;
+      }
+    }
+    if (event.key === "Escape") {
+      closePopovers();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (event.ctrlKey) steerComposer();
+      else handleSend();
+    }
+  });
+  composer.addEventListener("paste", (event) => {
+    const files = Array.from(event.clipboardData?.items || [])
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (files.length) {
+      event.preventDefault();
+      addImageFiles(files);
+    }
+  });
+  composer.addEventListener("dragover", (event) => event.preventDefault());
+  composer.addEventListener("drop", (event) => {
+    event.preventDefault();
+    addImageFiles(event.dataTransfer?.files);
+  });
+
+  $("searchInput").addEventListener("input", runSearch);
+  $("searchInput").addEventListener("keydown", (event) => {
+    const buttons = $$("#searchResults .search-result");
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      searchState.index = Math.min(searchState.index + 1, buttons.length - 1);
+      updateSearchFocus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      searchState.index = Math.max(searchState.index - 1, 0);
+      updateSearchFocus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      activateSearchResult(searchState.results[searchState.index]);
+    } else if (event.key === "Escape") {
+      closeSearch();
+    }
+  });
+  $("globalSearch").addEventListener("click", (event) => {
+    if (event.target === $("globalSearch")) closeSearch();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (recordingShortcutId) {
+      finishShortcutRecording(event);
+      return;
+    }
+    if (event.key === "Escape") {
+      if (!$("globalSearch").hidden) { closeSearch(); return; }
+      if (!$("modalSettings").hidden) { $("modalSettings").hidden = true; return; }
+      if (!$("modalProject").hidden) { $("modalProject").hidden = true; return; }
+      closePopovers();
+      $("convCtxMenu").hidden = true;
+      $("fileCtxMenu").hidden = true;
+      return;
+    }
+    if (!$("globalSearch").hidden) return;
+    if (matchShortcut(event, getShortcut("search"))) {
+      event.preventDefault();
+      openSearch();
+      return;
+    }
+    const actions = {
+      newChat: () => newChat(),
+      toggleLeft: () => $("app").classList.toggle("left-collapsed"),
+      toggleRight: () => $("app").classList.toggle("right-collapsed"),
+      settings: () => openSettings(),
+      archive: () => archiveConversation(activeConv())
+    };
+    for (const [id, action] of Object.entries(actions)) {
+      if (matchShortcut(event, getShortcut(id))) {
+        event.preventDefault();
+        action();
+        return;
+      }
+    }
+  }, true);
+}
+
+function openSettings(tab = null) {
+  if (tab) state.activeSettingTab = tab;
+  $("modalSettings").hidden = false;
+  renderSettingsPane();
+  loadSettingsFromServer();
+  if (state.activeSettingTab === "models") loadModels().catch(() => {});
+  if (state.activeSettingTab === "usage") loadHeatmap(state.heatmapRange).catch(() => {});
+}
+
+function boot() {
+  loadLocalPrefs();
+  ensureState();
+  bindTooltipEvents();
+  bindEvents();
+  renderAll();
+  void bootstrap();
+}
+
+boot();
+

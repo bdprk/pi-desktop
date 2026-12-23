@@ -1,0 +1,229 @@
+package bridge_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bdprk/pi-desktop/internal/bridge"
+	"github.com/bdprk/pi-desktop/internal/config"
+	"github.com/bdprk/pi-desktop/internal/session"
+)
+
+func TestBridgeSmoke(t *testing.T) {
+	root := t.TempDir()
+	if wd, err := os.Getwd(); err == nil {
+		t.Logf("cwd=%s", wd)
+	}
+	if _, err := os.Stat(filepath.Join("..", "..", "preview", "index.html")); err != nil {
+		t.Logf("preview check: %v", err)
+	}
+	agentDir := filepath.Join(root, "agent")
+	sessionsDir := filepath.Join(root, "sessions")
+	projectDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := "01b23456-789a-7bcd-8def-0123456789ab"
+	folder := "--" + strings.Trim(strings.NewReplacer(":", "-", "\\", "--", "/", "--").Replace(filepath.Clean(projectDir)), "-") + "--"
+	filePath := filepath.Join(sessionsDir, folder, "2026-12-23T10-00-00-000Z_"+sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	lines := []map[string]any{
+		{"type": "session", "version": 3, "id": sessionID, "timestamp": now.Format(time.RFC3339Nano), "cwd": projectDir},
+		{"type": "message", "id": "m1", "parentId": sessionID, "timestamp": now.Add(time.Second).Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": "hello smoke", "timestamp": now.UnixMilli()}},
+	}
+	var data bytes.Buffer
+	for _, line := range lines {
+		encoded, _ := json.Marshal(line)
+		data.Write(encoded)
+		data.WriteByte('\n')
+	}
+	if err := os.WriteFile(filePath, data.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := session.NewStore(session.StoreOptions{SessionsDir: sessionsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := bridge.New(bridge.Options{
+		Config:                config.NewStore(agentDir),
+		Sessions:              store,
+		DisableBackgroundScan: true,
+		PreviewDir:            filepath.Join("..", "..", "preview"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	minimized, maximized, closed := 0, 0, 0
+	server.SetWindowActions(bridge.WindowActions{
+		Minimize: func() { minimized++ },
+		Maximize: func() { maximized++ },
+		Close:    func() { closed++ },
+	})
+	base, err := server.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := func(method, path string, body any) (int, map[string]any) {
+		var reader *bytes.Reader
+		if body == nil {
+			reader = bytes.NewReader(nil)
+		} else {
+			encoded, _ := json.Marshal(body)
+			reader = bytes.NewReader(encoded)
+		}
+		req, _ := http.NewRequest(method, base+strings.TrimPrefix(path, "/"), reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var payload map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		return resp.StatusCode, payload
+	}
+
+	status, bootstrap := request("GET", "/api/bootstrap", nil)
+	if status != 200 {
+		t.Fatalf("bootstrap status=%d payload=%v", status, bootstrap)
+	}
+	if got := len(bootstrap["sessions"].([]any)); got != 1 {
+		t.Fatalf("sessions=%d want 1", got)
+	}
+	if pi, ok := bootstrap["pi"].(map[string]any); !ok || pi["found"] != true {
+		t.Fatalf("pi status=%v", bootstrap["pi"])
+	}
+
+	status, heat := request("GET", "/api/heatmap?range=7", nil)
+	if status != 200 || len(heat["days"].([]any)) != 7 {
+		t.Fatalf("heatmap status=%d payload=%v", status, heat)
+	}
+
+	status, settings := request("PUT", "/api/settings", map[string]any{"theme": "dark", "language": "en"})
+	if status != 200 || settings["theme"] != "dark" || settings["language"] != "en" {
+		t.Fatalf("settings status=%d payload=%v", status, settings)
+	}
+
+	status, models := request("POST", "/api/models", map[string]any{"provider": "smoke", "id": "model-1", "name": "Smoke", "nativeThinking": true})
+	if status != 200 || models["ok"] != true {
+		t.Fatalf("model create status=%d payload=%v", status, models)
+	}
+	status, _ = request("DELETE", "/api/models?provider=smoke&id=model-1", nil)
+	if status != 200 {
+		t.Fatalf("model delete status=%d", status)
+	}
+
+	status, project := request("POST", "/api/projects", map[string]any{"name": "Smoke Project", "path": projectDir})
+	if status != 200 || project["ok"] != true {
+		t.Fatalf("project status=%d payload=%v", status, project)
+	}
+
+	status, pin := request("POST", "/api/sessions/action", map[string]any{"action": "pin", "sessionId": sessionID})
+	if status != 200 || pin["ok"] != true {
+		t.Fatalf("pin status=%d payload=%v", status, pin)
+	}
+
+	for _, action := range []string{"minimize", "maximize", "close"} {
+		status, payload := request("POST", "/api/window/"+action, nil)
+		if status != 200 || payload["ok"] != true {
+			t.Fatalf("window %s status=%d payload=%v", action, status, payload)
+		}
+	}
+	if minimized != 1 || maximized != 1 || closed != 1 {
+		t.Fatalf("window callbacks min=%d max=%d close=%d", minimized, maximized, closed)
+	}
+
+	resp, err := http.Get(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var html bytes.Buffer
+	_, _ = html.ReadFrom(resp.Body)
+	if !strings.Contains(html.String(), "pi-bridge-window") {
+		t.Fatalf("index html missing bridge injection: status=%d body=%s", resp.StatusCode, html.String()[:min(300, html.Len())])
+	}
+
+	streamCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	streamReq, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, base+"api/chat/stream", nil)
+	streamResp, err := http.DefaultClient.Do(streamReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer streamResp.Body.Close()
+	if contentType := streamResp.Header.Get("Content-Type"); !strings.Contains(contentType, "text/event-stream") {
+		t.Fatalf("stream content type=%q", contentType)
+	}
+	reader := bufio.NewReader(streamResp.Body)
+	firstLine, _ := reader.ReadString('\n')
+	if !strings.Contains(firstLine, "retry:") {
+		t.Fatalf("first SSE line=%q", firstLine)
+	}
+	buffer := make([]byte, 512)
+	n, _ := io.ReadAtLeast(reader, buffer, 20)
+	if !strings.Contains(string(buffer[:n]), "bridge_ready") {
+		t.Fatalf("SSE ready event missing: %q", string(buffer[:n]))
+	}
+
+	fmt.Println("smoke ok")
+}
+
+func TestRealBootstrap(t *testing.T) {
+	store, err := session.OpenDefaultStore()
+	if err != nil {
+		t.Skip(err)
+	}
+	cfg, err := config.DefaultStore()
+	if err != nil {
+		t.Skip(err)
+	}
+	server, err := bridge.New(bridge.Options{
+		Config:                cfg,
+		Sessions:              store,
+		DisableBackgroundScan: true,
+		PreviewDir:            filepath.Join("..", "..", "preview"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	base, err := server.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(base + "api/bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	counts, _ := payload["counts"].(map[string]any)
+	t.Logf("real bootstrap: status=%d sessions=%v projects=%v models=%v mcp=%v extensions=%v skills=%v pi=%v discovered=%v",
+		resp.StatusCode, counts["sessions"], counts["projects"], counts["models"],
+		counts["mcpServers"], counts["extensions"], counts["skills"], payload["pi"], counts["discoveredModels"])
+	if counts["sessions"].(float64) < 1 {
+		t.Fatalf("expected real sessions")
+	}
+}

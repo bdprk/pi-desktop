@@ -1,0 +1,578 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pi Desktop</title>
+  <link rel="icon" type="image/png" href="./favicon.png" />
+  <link rel="stylesheet" href="./styles.css?v=20261223c" />
+  <style>
+    /* Preview-only additions. Core Nova tokens and controls live in styles.css. */
+    .brand-word { font-size: 13px; font-weight: 600; letter-spacing: -0.02em; }
+    .icon-btn[disabled], .win-btn[disabled] { opacity: 0.45; pointer-events: none; }
+    .msg-footer {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; margin-top: 4px;
+    }
+    .msg-footer .files-changed-card { flex: 1; margin-top: 0; }
+    .msg-footer .msg-actions { flex: none; padding-top: 2px; }
+    .files-changed-head { gap: 12px; }
+    .files-changed-label { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+    .files-count { font-weight: 500; color: var(--ink); }
+    .files-add { color: var(--success); font-family: var(--mono); font-size: 11.5px; }
+    .files-del { color: var(--danger); font-family: var(--mono); font-size: 11.5px; }
+    .files-chevron {
+      display: inline-flex; color: var(--muted-dim); font-size: 13px;
+      transition: transform 180ms var(--ease);
+    }
+    .files-changed-card.open .files-chevron { transform: rotate(90deg); }
+    .review-link {
+      font-size: 12px; font-weight: 500; color: var(--accent-action);
+      padding: 3px 7px; border-radius: 6px; background: var(--accent-soft);
+    }
+    .review-link:hover { background: var(--accent); color: #fff; }
+    .file-stats { display: inline-flex; gap: 7px; flex: none; }
+    .turn-block { display: flex; flex-direction: column; gap: 10px; }
+    .tool-wrap { display: flex; flex-direction: column; gap: 4px; }
+    .tool-card { width: 100%; text-align: left; }
+    .tool-output {
+      margin: 0 0 2px; padding: 8px 12px; border-left: 2px solid var(--hairline-strong);
+      color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .msg-images img {
+      width: 120px; height: 82px; object-fit: cover; border-radius: 10px;
+      border: 1px solid var(--hairline);
+    }
+    .run-dot {
+      width: 7px; height: 7px; border-radius: 50%; flex: none;
+      background: var(--success); box-shadow: 0 0 0 0 rgba(0, 153, 87, 0.35);
+      animation: runPulse 1.6s var(--ease) infinite;
+    }
+    @keyframes runPulse {
+      0% { box-shadow: 0 0 0 0 rgba(0, 153, 87, 0.35); }
+      70% { box-shadow: 0 0 0 6px rgba(0, 153, 87, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(0, 153, 87, 0); }
+    }
+    .attachment-strip {
+      display: flex; flex-wrap: wrap; gap: 8px; padding: 0 4px 8px;
+    }
+    .attachment-chip {
+      position: relative; display: flex; align-items: center; gap: 8px;
+      padding: 5px 8px 5px 5px; border: 1px solid var(--hairline-strong);
+      border-radius: 12px; background: var(--surface); font-size: 11.5px;
+      color: var(--muted); max-width: 240px;
+    }
+    .attachment-chip img {
+      width: 34px; height: 34px; object-fit: cover; border-radius: 8px;
+    }
+    .attachment-chip .attachment-name {
+      max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .attachment-remove {
+      width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+      color: var(--muted); background: var(--sunken); font-size: 12px; line-height: 1;
+    }
+    .attachment-remove:hover { color: var(--danger); }
+    .form-panel {
+      padding: 12px; border-radius: 14px; border: 1px solid var(--hairline);
+      background: var(--surface-muted); margin: 8px 0 14px;
+      animation: panelIn 180ms var(--ease);
+    }
+    @keyframes panelIn {
+      from { opacity: 0; transform: translateY(-4px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .form-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px;
+    }
+    .form-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .form-field > span { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+    .form-field.full { grid-column: 1 / -1; }
+    .form-actions {
+      display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;
+    }
+    .secondary-btn {
+      padding: 8px 14px; border-radius: var(--radius-control);
+      border: 1px solid var(--hairline-strong); background: var(--canvas);
+      color: var(--ink); font-size: 13px;
+    }
+    .secondary-btn:hover { background: var(--sunken); }
+    .path-picker { display: flex; gap: 6px; }
+    .path-picker .text-input { flex: 1; }
+    .browse-btn {
+      flex: none; padding: 0 12px; border-radius: var(--radius-control);
+      border: 1px solid var(--hairline-strong); background: var(--canvas);
+      font-size: 12px; color: var(--muted);
+    }
+    .browse-btn:hover { background: var(--sunken); color: var(--ink); }
+    .settings-section-title {
+      font-size: 13px; font-weight: 600; color: var(--ink); margin: 2px 0 8px;
+    }
+    .settings-section-title.with-gap { margin-top: 18px; }
+    .setting-desc.mono { font-family: var(--mono); }
+    .switch-line { display: flex; align-items: center; gap: 10px; }
+    .inline-badge {
+      display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent-action);
+      font-size: 10.5px; font-weight: 500; vertical-align: middle;
+    }
+    .mcp-row-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    .test-btn {
+      padding: 4px 9px; border-radius: 7px; border: 1px solid var(--hairline-strong);
+      background: var(--canvas); font-size: 11.5px; color: var(--muted);
+    }
+    .test-btn:hover { border-color: var(--accent); color: var(--accent-action); background: var(--accent-soft); }
+    .test-btn[disabled] { opacity: 0.6; }
+    .mcp-status {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
+      font-family: var(--mono); color: var(--muted-dim);
+    }
+    .mcp-status.ok { color: var(--success); }
+    .mcp-status.fail { color: var(--danger); }
+    .mcp-status .spinner {
+      width: 9px; height: 9px; border-radius: 50%;
+      border: 1.5px solid currentColor; border-right-color: transparent;
+      animation: spin 700ms linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .empty-state {
+      padding: 28px 12px; text-align: center; font-size: 12.5px; color: var(--muted-dim);
+    }
+    .search-overlay {
+      position: fixed; inset: 0; z-index: 300;
+      background: rgba(10, 10, 12, 0.28); backdrop-filter: blur(4px);
+      display: flex; align-items: flex-start; justify-content: center;
+      padding-top: 12vh;
+    }
+    .search-dialog {
+      width: min(660px, 92vw); max-height: 68vh; overflow: hidden;
+      display: flex; flex-direction: column;
+      border-radius: 20px; border: 1px solid var(--hairline-strong);
+      background: var(--surface); box-shadow: 0 24px 80px rgba(0, 0, 0, 0.22);
+      animation: searchIn 180ms var(--ease);
+    }
+    @keyframes searchIn {
+      from { opacity: 0; transform: translateY(-8px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .search-head {
+      display: flex; align-items: center; gap: 10px; padding: 14px 16px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .search-head .icon { color: var(--muted); }
+    .search-input {
+      flex: 1; border: 0; outline: 0; background: transparent;
+      font-size: 15px; color: var(--ink);
+    }
+    .search-input::placeholder { color: var(--muted-dim); }
+    .kbd {
+      display: inline-flex; align-items: center; min-height: 20px; padding: 1px 6px;
+      border-radius: 6px; border: 1px solid var(--hairline-strong);
+      background: var(--surface-muted); font-family: var(--mono);
+      font-size: 10.5px; color: var(--muted-dim);
+    }
+    .search-results { overflow-y: auto; padding: 8px; }
+    .search-group-title {
+      padding: 8px 10px 4px; font-size: 10.5px; font-weight: 600;
+      letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted-dim);
+    }
+    .search-result {
+      width: 100%; display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 9px 10px; border-radius: 10px; text-align: left;
+    }
+    .search-result:hover, .search-result.focused { background: var(--sunken); }
+    .search-result-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .search-result-title {
+      font-size: 13px; color: var(--ink); white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .search-result-sub {
+      font-size: 11.5px; color: var(--muted); white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    .search-result-kind {
+      flex: none; font-family: var(--mono); font-size: 10px; color: var(--muted-dim);
+      background: var(--surface-muted); padding: 2px 6px; border-radius: 999px;
+    }
+    .search-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 14px; border-top: 1px solid var(--hairline);
+      color: var(--muted-dim); font-size: 11px;
+    }
+    .search-empty { padding: 34px 18px; text-align: center; color: var(--muted-dim); font-size: 12.5px; }
+    .toast-stack {
+      position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+      z-index: 420; display: flex; flex-direction: column; align-items: center;
+      gap: 8px; pointer-events: none;
+    }
+    .toast {
+      display: inline-flex; align-items: center; gap: 8px;
+      max-width: 70vw; padding: 8px 13px; border-radius: 10px;
+      background: var(--ink); color: var(--canvas);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+      font-size: 12.5px; line-height: 1.35;
+      animation: toastIn 180ms var(--ease);
+      pointer-events: auto;
+    }
+    .toast.success { background: var(--success); color: #fff; }
+    .toast.danger { background: var(--danger); color: #fff; }
+    .toast.out { opacity: 0; transform: translateY(6px); transition: all 180ms var(--ease); }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .global-tooltip {
+      position: fixed; z-index: 500; pointer-events: none;
+      padding: 4px 8px; border-radius: 6px;
+      background: var(--ink); color: var(--canvas);
+      font-size: 11px; line-height: 1.35;
+      opacity: 0; transform: translateY(2px);
+      transition: opacity 120ms var(--ease), transform 120ms var(--ease);
+      white-space: nowrap; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+    }
+    .global-tooltip.visible { opacity: 1; transform: translateY(0); }
+    .queue-updown { display: inline-flex; gap: 1px; }
+    .queue-btn.icon-only { width: 22px; height: 22px; padding: 0; display: grid; place-items: center; }
+    .chat-empty {
+      text-align: center; color: var(--muted); padding: 80px 0;
+    }
+    .chat-empty .brand-mark { margin: 0 auto 12px; }
+    .dialog-overlay {
+      position: fixed; inset: 0; z-index: 350; display: grid; place-items: center;
+      background: rgba(0, 0, 0, 0.28); backdrop-filter: blur(3px);
+    }
+    .dialog-card {
+      width: 420px; max-width: 92vw; border-radius: var(--radius-panel);
+      border: 1px solid var(--hairline); background: var(--surface);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18); overflow: hidden;
+      animation: searchIn 180ms var(--ease);
+    }
+    .dialog-head { padding: 15px 18px; font-weight: 600; font-size: 14px; border-bottom: 1px solid var(--hairline); }
+    .dialog-body { padding: 16px 18px; font-size: 13px; color: var(--muted); }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 16px; }
+    .settings-api-badge {
+      margin-left: auto; margin-right: 8px; font-family: var(--mono); font-size: 10px;
+      color: var(--muted-dim); background: var(--surface-muted); border: 1px solid var(--hairline);
+      padding: 2px 7px; border-radius: 999px;
+    }
+    .shortcut-hint { font-family: var(--mono); font-size: 10.5px; color: var(--muted-dim); }
+    .archived-row-actions { display: flex; gap: 6px; }
+    .model-source { font-size: 10.5px; color: var(--muted-dim); }
+    .right-empty { padding: 18px 6px; color: var(--muted-dim); font-size: 12px; }
+    .ctx-menu.file-ctx-menu {
+      min-width: 224px;
+      padding: 7px;
+      background: rgba(255, 255, 255, 0.78) !important;
+      -webkit-backdrop-filter: blur(32px) saturate(180%) !important;
+      backdrop-filter: blur(32px) saturate(180%) !important;
+      border-color: rgba(20, 20, 20, 0.1) !important;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+    }
+    [data-theme="dark"] .ctx-menu.file-ctx-menu {
+      background: rgba(24, 24, 27, 0.78) !important;
+      border-color: rgba(255, 255, 255, 0.12) !important;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+    }
+    .file-ctx-menu .ctx-menu-item { gap: 14px; }
+    .file-ctx-menu .ctx-menu-path {
+      padding: 6px 9px 8px;
+      color: var(--muted-dim);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      line-height: 1.4;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .extension-ui-card { width: 460px; }
+    .extension-ui-message { white-space: pre-wrap; line-height: 1.55; }
+    .extension-ui-input {
+      width: 100%;
+      min-height: 38px;
+      margin-top: 10px;
+      padding: 9px 11px;
+      border: 1px solid var(--hairline-strong);
+      border-radius: var(--radius-control);
+      outline: none;
+      background: var(--canvas);
+      color: var(--ink);
+      font: inherit;
+    }
+    .extension-ui-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    textarea.extension-ui-input { min-height: 150px; resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+    .extension-ui-options { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+    .extension-ui-option {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--hairline);
+      border-radius: var(--radius-control);
+      background: var(--surface-muted);
+      color: var(--ink);
+      text-align: left;
+      font-size: 13px;
+    }
+    .extension-ui-option:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-action); }
+    @media (max-width: 900px) {
+      .form-grid { grid-template-columns: 1fr; }
+      .settings-layout { grid-template-columns: 140px 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Integrated Titlebar -->
+    <header class="topbar">
+      <div class="topbar-left" style="justify-content:flex-start;gap:6px">
+        <button id="btnToggleLeft" class="icon-btn" type="button" data-tt-key="toggleLeft">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+        </button>
+        <button id="btnTopSearch" class="icon-btn" type="button" data-tt-key="search">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </button>
+      </div>
+
+      <div class="topbar-center">
+        <span id="convTitle" class="conv-title">DeepSeek harness 源码与长期记忆架构对齐</span>
+        <span id="convProjectPill" class="conv-project-pill">memlog</span>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnTopConvMore" class="icon-btn" type="button" data-tt-key="convMenu">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg>
+        </button>
+        
+        <button id="btnToggleRight" class="icon-btn" type="button" data-tt-key="toggleRight">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg>
+        </button>
+        <span class="win-divider"></span>
+        <button id="btnWinMin" class="win-btn" type="button" data-tt-key="minimize">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+        </button>
+        <button id="btnWinMax" class="win-btn" type="button" data-tt-key="maximize">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+        </button>
+        <button id="btnWinClose" class="win-btn close" type="button" data-tt-key="close">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Three-Column Workspace -->
+    <div class="workspace">
+      <!-- Left Sidebar -->
+      <aside class="sidebar-left">
+        <div class="sidebar-scroll">
+          <button id="btnNewChat" class="new-chat-btn" type="button" data-tt-key="newChat">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="newChat">新建对话</span>
+          </button>
+
+          <div class="section-head"><span data-i18n="pinned">置顶</span></div>
+          <div id="pinnedList"></div>
+
+          <div class="section-head">
+            <span data-i18n="projects">项目</span>
+            <span style="display:inline-flex;gap:2px">
+              <button id="btnSortProjects" class="icon-btn" style="width:22px;height:22px" type="button" data-tt-key="sortProjects">
+                <svg class="icon" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
+              </button>
+              <button id="btnNewProject" class="icon-btn" style="width:22px;height:22px" type="button" data-tt-key="newProject">
+                <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+            </span>
+          </div>
+          <div id="projectList"></div>
+
+          <div class="section-head"><span data-i18n="recent">最近</span></div>
+          <div id="recentList"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <button id="btnOpenSettings" class="nav-item" type="button" data-tt-key="settings">
+            <span style="display:inline-flex;align-items:center;gap:8px">
+              <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span data-i18n="settings">设置</span>
+            </span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Center Chat Area -->
+      <main class="chat-column">
+        <div id="nodeDots" class="node-dots"></div>
+        <div id="messagesScroll" class="messages-scroll">
+          <div id="messagesInner" class="messages-inner"></div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer-inner">
+            <!-- Follow-up Queue -->
+            <div id="queueBar" class="queue-bar" hidden></div>
+
+            <!-- Slash & @ Popovers -->
+            <div id="slashPopover" class="popover left" hidden></div>
+            <div id="atPopover" class="popover left" style="min-width:280px;max-height:240px;overflow-y:auto" hidden></div>
+
+            <!-- Image attachments -->
+            <div id="attachmentStrip" class="attachment-strip" hidden></div>
+
+            <!-- Composer Box -->
+            <div id="composerBox" class="composer-box sparkle-enabled">
+              <div id="skillsChips" class="skills-chips" hidden></div>
+              <textarea id="composerInput" class="composer-textarea" rows="2" placeholder="输入消息，/ 调出斜杠命令；运行中发送自动排队…"></textarea>
+
+              <div class="composer-toolbar">
+                <div class="toolbar-group">
+                  <button id="btnAddAttach" class="icon-btn" type="button" data-tt-key="attachFile">
+                    <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                  <div id="addPopover" class="popover left" style="min-width:230px" hidden></div>
+
+                  <button id="btnAuthMode" class="pill-btn" type="button" data-tt-key="authMode">
+                    <svg class="icon" style="width:15px;height:15px" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span id="authModeLabel">始终授权</span>
+                    <svg class="icon" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div id="authPopover" class="popover left" style="min-width:260px" hidden></div>
+
+                  <button id="btnSkillsWand" class="pill-btn wand-btn" type="button" data-tt-key="skills">
+                    <svg class="icon" style="width:15px;height:15px" viewBox="0 0 24 24"><path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5"/></svg>
+                    <span>Skills</span>
+                    <span id="wandBadge" class="wand-badge" hidden>0</span>
+                  </button>
+                  <div id="skillsPopover" class="popover left skills-popover" hidden></div>
+
+                  <button id="btnWorktreeToggle" class="icon-btn" type="button" data-tt-key="worktree">
+                    <svg class="icon" style="width:15px;height:15px" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5-6 5H8.5"/></svg>
+                  </button>
+                </div>
+
+                <div class="toolbar-group">
+                  <!-- Context Ring -->
+                  <div style="position:relative">
+                    <button id="btnCtxRing" class="ctx-trigger" type="button" aria-label="Context Window">
+                      <svg width="20" height="20" viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="9" fill="none" stroke="var(--hairline-strong)" stroke-width="2.5"/>
+                        <circle cx="12" cy="12" r="9" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="56.5" stroke-dashoffset="42" transform="rotate(-90 12 12)"/>
+                      </svg>
+                    </button>
+                    <div id="ctxHoverTip" class="ctx-hover-tip" hidden></div>
+                    <div id="ctxPopover" class="popover right" style="min-width:260px" hidden></div>
+                  </div>
+
+                  <!-- Model Picker -->
+                  <div style="position:relative">
+                    <button id="btnModelPicker" class="pill-btn" type="button" data-tt-key="modelPicker">
+                      <span id="modelLabel">group/ds · ultra</span>
+                      <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                    <div id="modelPopover" class="popover right" style="min-width:290px;max-height:320px;overflow-y:auto" hidden></div>
+                  </div>
+
+                  <!-- Send / Stop -->
+                  <button id="btnSend" class="send-btn" type="button" data-tt-key="send">
+                    <svg class="icon" style="width:16px;height:16px" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Metrics Bar (No AI disclaimer, no running status text) -->
+            <div class="metrics-bar">
+              <span id="metricSpeed">TTFT 1.4s · 195 token/s</span>
+              <span class="metrics-sep"></span>
+              <span id="metricCache">4.3M tok · 缓存命中 93%</span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Panel: Files & Diff only -->
+      <aside class="sidebar-right">
+        <div class="right-tabs">
+          <div style="font-size:12.5px;font-weight:600;padding:4px 4px" data-i18n="filesDiff">文件 / Diff</div>
+        </div>
+        <div id="rightBody" class="right-body"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- New Project Modal -->
+  <div id="modalProject" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span data-i18n="projectModalTitle">创建项目</span>
+        <button id="btnCloseProject" class="icon-btn" type="button" data-tt-key="closeDialog">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" data-i18n="projectName">项目名称</label>
+        <input id="inpProjName" class="text-input" placeholder="例如：memlog" />
+        <label class="field-label" data-i18n="projectPath">源文件夹（绝对路径）</label>
+        <div class="path-picker">
+          <input id="inpProjPath" class="text-input" style="font-family:var(--mono)" placeholder="D:\用户\trevv\桌面\memlog" />
+          <button id="btnBrowseProjectPath" class="browse-btn" type="button" data-i18n="browse">浏览…</button>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:18px">
+          <button id="btnCreateProject" class="primary-btn" type="button" data-i18n="createProject">创建项目</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modalSettings" class="modal-backdrop" hidden>
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <span data-i18n="settingsTitle">设置</span>
+        <span id="settingsApiBadge" class="settings-api-badge" hidden></span>
+        <button id="btnCloseSettings" class="icon-btn" type="button" data-tt-key="closeDialog">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="settings-layout">
+        <div class="settings-nav">
+          <button class="nav-item active" data-stab="models" data-i18n="tabModels" type="button">模型管理</button>
+          <button class="nav-item" data-stab="extensions" data-i18n="tabExtensions" type="button">扩展与 MCP</button>
+          <button class="nav-item" data-stab="advanced" data-i18n="tabAdvanced" type="button">高级选项</button>
+          <button class="nav-item" data-stab="usage" data-i18n="tabUsage" type="button">用量热力图</button>
+          <button class="nav-item" data-stab="archived" data-i18n="tabArchived" type="button">已归档会话</button>
+          <button class="nav-item" data-stab="shortcuts" data-i18n="tabShortcuts" type="button">快捷键</button>
+          <button class="nav-item" data-stab="appearance" data-i18n="tabAppearance" type="button">外观与语言</button>
+          <button class="nav-item" data-stab="updates" data-i18n="tabUpdates" type="button">版本与更新</button>
+        </div>
+        <div id="settingsPane" class="settings-pane"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Search (Ctrl+K) -->
+  <div id="globalSearch" class="search-overlay" hidden role="dialog" aria-modal="true">
+    <div class="search-dialog">
+      <div class="search-head">
+        <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="searchInput" class="search-input" type="text" autocomplete="off" spellcheck="false" />
+        <span class="kbd">Esc</span>
+      </div>
+      <div id="searchResults" class="search-results"></div>
+      <div class="search-foot">
+        <span id="searchHint"></span>
+        <span><span class="kbd">↑</span> <span class="kbd">↓</span> <span class="kbd">Enter</span></span>
+      </div>
+    </div>
+  </div>
+
+  <div id="convCtxMenu" class="ctx-menu" hidden></div>
+  <div id="fileCtxMenu" class="ctx-menu file-ctx-menu" role="menu" hidden></div>
+  <div id="heatTooltip" class="heatmap-tooltip" hidden></div>
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+  <div id="tooltip" class="global-tooltip" hidden></div>
+  <input id="imageFileInput" type="file" accept="image/*" multiple hidden />
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
+
