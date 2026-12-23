@@ -5064,11 +5064,88 @@ function bindEvents() {
       addImageFiles(files);
     }
   });
-  composer.addEventListener("dragover", (event) => event.preventDefault());
-  composer.addEventListener("drop", (event) => {
+  const dropTargets = [composer, composer.closest(".composer-card"), $("chatMain") || document.querySelector(".main")].filter(Boolean);
+  const setDropActive = (active) => {
+    const card = composer.closest(".composer-card");
+    if (card) card.classList.toggle("drop-active", active);
+  };
+  const insertDroppedPaths = (paths) => {
+    const cleaned = paths.map((p) => String(p || "").trim()).filter(Boolean);
+    if (!cleaned.length) return;
+    const prefix = cleaned.map((p) => (/\s/.test(p) ? `@"${p}"` : `@${p}`)).join(" ");
+    const cur = composer.value;
+    composer.value = cur ? `${cur}${cur.endsWith(" ") || cur.endsWith("\n") ? "" : " "}${prefix} ` : `${prefix} `;
+    composer.dispatchEvent(new Event("input"));
+    composer.focus();
+  };
+  const handleFileOrFolderDrop = (event) => {
     event.preventDefault();
-    addImageFiles(event.dataTransfer?.files);
-  });
+    event.stopPropagation();
+    setDropActive(false);
+
+    const dt = event.dataTransfer;
+    if (!dt) return;
+
+    // 1) Dragging a project from the sidebar into the conversation binds it and inserts path
+    const draggedProjId = dt.getData("text/x-pi-project") || dt.getData("application/x-pi-project");
+    if (draggedProjId) {
+      const proj = state.projects.find((p) => p.id === draggedProjId);
+      const conv = activeConv();
+      if (proj && conv) {
+        conv.projectId = proj.id;
+        conv.cwd = proj.path;
+        renderTopbar();
+        renderSidebar();
+        insertDroppedPaths([proj.path]);
+        return;
+      }
+    }
+
+    const imageFiles = [];
+    const droppedPaths = [];
+    const items = Array.from(dt.items || []);
+    if (items.length) {
+      for (const item of items) {
+        if (item.kind !== "file") continue;
+        const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+        const file = item.getAsFile();
+        if (entry && entry.isDirectory) {
+          const dirPath = (file && file.path) || entry.fullPath?.replace(/^\//, "") || entry.name;
+          if (dirPath) droppedPaths.push(dirPath);
+          continue;
+        }
+        if (file && file.type && file.type.startsWith("image/")) {
+          imageFiles.push(file);
+        } else if (file) {
+          droppedPaths.push(file.path || file.name);
+        }
+      }
+    } else {
+      for (const file of Array.from(dt.files || [])) {
+        if (file.type && file.type.startsWith("image/")) imageFiles.push(file);
+        else droppedPaths.push(file.path || file.name);
+      }
+    }
+
+    // Fallback: plain text path dragged from explorer/other apps
+    if (!imageFiles.length && !droppedPaths.length) {
+      const plain = (dt.getData("text/plain") || "").trim();
+      if (plain) droppedPaths.push(plain);
+    }
+
+    if (imageFiles.length) addImageFiles(imageFiles);
+    if (droppedPaths.length) insertDroppedPaths(droppedPaths);
+  };
+  for (const el of dropTargets) {
+    el.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      setDropActive(true);
+    });
+    el.addEventListener("dragleave", (event) => {
+      if (!event.relatedTarget || !el.contains(event.relatedTarget)) setDropActive(false);
+    });
+    el.addEventListener("drop", handleFileOrFolderDrop);
+  }
 
   $("searchInput").addEventListener("input", runSearch);
   $("searchInput").addEventListener("keydown", (event) => {
