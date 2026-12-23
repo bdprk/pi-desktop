@@ -1371,8 +1371,7 @@ function renderSidebar() {
     row.draggable = true;
     row.innerHTML = `
       <span style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
-        ${conversation.running ? '<span class="run-dot" aria-label="running"></span>' : ""}
-        ${conversation.unread ? '<span class="unread-dot" aria-label="unread"></span>' : ""}
+        ${conversation.running ? '<span class="run-spinner" aria-label="running"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3.2-6.9"/><path d="M21 3v5h-5"/></svg></span>' : (conversation.unread ? '<span class="unread-dot" aria-label="unread"></span>' : "")}
         <span class="nav-item-text">${escapeHtml(conversation.title)}</span>
       </span>
       <span class="row-actions">

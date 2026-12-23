@@ -2379,3 +2379,23 @@ body:has(#authPopover:not([hidden]), #skillsPopover:not([hidden]), #modelPopover
   border-color: var(--accent) !important;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent) !important;
 }
+
+/* Sidebar running spinner (replaces dot while running) */
+@keyframes piSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.run-spinner {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+.run-spinner svg {
+  width: 13px;
+  height: 13px;
+  animation: piSpin 0.9s linear infinite;
+}
