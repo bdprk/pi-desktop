@@ -3937,6 +3937,14 @@ function handleChatEvent(event) {
       break;
     case "bridge_status":
       syncBridgeStatus(event);
+      if (event.status === "title_updated" && event.sessionId && event.title) {
+        const conv = state.conversations.find((c) => c.id === event.sessionId || c.sessionId === event.sessionId);
+        if (conv) {
+          conv.title = String(event.title);
+          renderSidebar();
+          renderTopbar();
+        }
+      }
       if (event.status === "exited" && activeRun) {
         const target = activeRunTarget();
         if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
@@ -3985,7 +3993,19 @@ function handleChatEvent(event) {
     case "agent_settled":
       if (activeRun) {
         const target = activeRunTarget();
-        if (target) finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
+        if (target) {
+          finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
+          if (state.backendOnline && target.conversation.turns.length <= 2) {
+            const sid = target.conversation.sessionId || target.conversation.id;
+            const first = target.conversation.turns[0];
+            if (sid && first) {
+              API.request("/api/sessions/summarize", {
+                method: "POST",
+                body: { sessionId: sid, user: String(first.user || ""), reply: String(first.reply || "") }
+              }).catch(() => {});
+            }
+          }
+        }
       }
       break;
     case "queue_update":

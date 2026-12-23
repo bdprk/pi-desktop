@@ -474,6 +474,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	mux.HandleFunc("POST /api/sessions/action", s.handleSessionAction)
 	mux.HandleFunc("GET /api/sessions/detail", s.handleSessionDetail)
+	mux.HandleFunc("POST /api/sessions/summarize", s.handleSessionSummarize)
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("POST /api/projects", s.handleProjectCreate)
 	mux.HandleFunc("DELETE /api/projects", s.handleProjectDelete)
@@ -731,6 +732,9 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 		// A missing/non-git workspace is not fatal: still return the history.
 		diff = &session.DiffSummary{}
 	}
+	if len(turns) > 0 {
+		s.maybeGenerateTitle(item.ID, turns[0].User, turns[0].Reply)
+	}
 	response := sessionDetailResponse{
 		SessionID: item.ID,
 		Cwd:       cwd,
@@ -738,6 +742,20 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 		Files:    nonNil(diff.Files),
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) handleSessionSummarize(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+		User      string `json:"user"`
+		Reply     string `json:"reply"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	s.maybeGenerateTitle(req.SessionID, req.User, req.Reply)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // loadSessionTurns parses the user/assistant history of one session JSONL file
