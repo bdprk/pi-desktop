@@ -3635,8 +3635,10 @@ function currentThinkingLevel() {
     "低": "low",
     "中": "medium",
     "高": "high",
-    "极高": "ultra",
-    "最大": "max"
+    "极高": "xhigh",
+    "最大": "xhigh",
+    "ultra": "xhigh",
+    "max": "xhigh"
   };
   return aliases[raw] || raw;
 }
