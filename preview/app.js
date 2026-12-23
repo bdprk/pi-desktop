@@ -3581,15 +3581,22 @@ function activeRunTarget() {
   return conversation && turn ? { conversation, turn } : null;
 }
 
+let userPinnedBottom = true;
+function isNearBottom(scroller) {
+  if (!scroller) return true;
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 48;
+}
+
 function scheduleStreamRender(conversation) {
   if (!conversation || conversation.id !== state.activeConvId) return;
   if (pendingStreamRenders.has(conversation.id)) return;
   const raf = window.requestAnimationFrame || ((callback) => setTimeout(callback, 16));
   const id = raf(() => {
     pendingStreamRenders.delete(conversation.id);
-    renderMessages();
     const scroller = $("messagesScroll");
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    const shouldFollow = userPinnedBottom && isNearBottom(scroller);
+    renderMessages();
+    if (scroller && shouldFollow) scroller.scrollTop = scroller.scrollHeight;
   });
   pendingStreamRenders.set(conversation.id, id);
 }
@@ -5029,6 +5036,12 @@ function bindEvents() {
     }
   });
 
+  const msgScroller = $("messagesScroll");
+  if (msgScroller) {
+    msgScroller.addEventListener("scroll", () => {
+      userPinnedBottom = isNearBottom(msgScroller);
+    }, { passive: true });
+  }
   const composer = $("composerInput");
   composer.addEventListener("input", () => {
     composer.style.height = "auto";
