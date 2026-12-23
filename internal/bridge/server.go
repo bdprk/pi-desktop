@@ -2465,11 +2465,13 @@ func (m *chatManager) resolveTarget(req ChatRequest) (chatSessionInfo, string, e
 	if info.SessionID != "" && info.SessionPath == "" {
 		item, ok := m.server.sessions.Session(info.SessionID)
 		if !ok {
-			return chatSessionInfo{}, "", fmt.Errorf("%w: %s", session.ErrSessionNotFound, info.SessionID)
-		}
-		info.SessionPath = item.FilePath
-		if info.Cwd == "" {
-			info.Cwd = firstNonEmpty(item.Cwd, item.ProjectPath)
+			// Frontend-generated temporary ID for a brand new conversation: start a fresh pi session.
+			info.SessionID = ""
+		} else {
+			info.SessionPath = item.FilePath
+			if info.Cwd == "" {
+				info.Cwd = firstNonEmpty(item.Cwd, item.ProjectPath)
+			}
 		}
 	}
 	if info.SessionPath != "" {
