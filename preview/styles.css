@@ -2714,7 +2714,7 @@ body .ctx-menu:has(.ctx-menu-path) .ctx-menu-item.danger { color: var(--danger);
 /* Model picker */
 .model-popover {
   width: min(400px, calc(100vw - 32px));
-  max-height: min(560px, calc(100vh - 120px));
+  max-height: min(460px, calc(100vh - 220px));
   padding: 9px;
   display: flex;
   flex-direction: column;
@@ -2832,8 +2832,12 @@ body .ctx-menu:has(.ctx-menu-path) .ctx-menu-item.danger { color: var(--danger);
 /* Context detail popover */
 #ctxPopover {
   min-width: 300px; max-width: 340px; padding: 14px;
-  max-height: min(520px, calc(100vh - 160px)); overflow-y: auto;
+  max-height: min(520px, calc(100vh - 240px)); overflow-y: auto;
   border-radius: 17px;
+}
+#modelPopover,
+#ctxPopover {
+  bottom: calc(100% + 88px);
 }
 .ctx-popover-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
 .ctx-popover-title { font-size: 12px; font-weight: 600; color: var(--ink); }

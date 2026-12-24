@@ -2711,8 +2711,21 @@ function renderContextPopover() {
   const estimate = estimateContextParts(conversation);
   const usedTokens = estimate.used;
   const remaining = contextWindow > 0 ? Math.max(0, contextWindow - usedTokens) : 0;
-  const model = state.models[state.modelIndex] || state.models[0];
-  const modelLabel = model ? modelDisplayName(model) : (conversation.model || "");
+  const sessionModel = String(conversation.model || "").trim();
+  const sessionProvider = String(conversation.provider || "").trim().toLowerCase();
+  const sessionModelEntry = sessionModel
+    ? state.models.find((entry) => {
+        const id = String(entry.id || "");
+        const ref = modelRefOf(entry);
+        const matchesModel = id === sessionModel || ref === sessionModel || `${entry.provider || ""}/${id}` === sessionModel;
+        return matchesModel && (!sessionProvider || String(entry.provider || "").toLowerCase() === sessionProvider);
+      })
+    : null;
+  const selectedModel = state.models[state.modelIndex] || state.models[0];
+  const model = sessionModelEntry || (sessionModel ? null : selectedModel);
+  const modelLabel = sessionModelEntry
+    ? (modelRefOf(sessionModelEntry) || modelDisplayName(sessionModelEntry))
+    : (sessionModel || (selectedModel ? modelDisplayName(selectedModel) : ""));
   updateContextRing(conversation);
 
   if (hoverTip) {
