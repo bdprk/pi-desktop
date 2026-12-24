@@ -45,7 +45,7 @@ func TestMessageImagesParsesFlatNestedAndURLBlocks(t *testing.T) {
 }
 
 func TestLoadSessionDetailIncludesUserImages(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "session.jsonl")
+	path := filepath.Join(testTempDir(t), "session.jsonl")
 	lines := []string{
 		`{"type":"session","id":"sess-images","cwd":"C:/tmp/project"}`,
 		`{"type":"message","id":"u1","timestamp":"2026-12-24T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":""},{"type":"image","data":"AAAA","mimeType":"image/png"}],"timestamp":1766560800000}}`,
@@ -74,7 +74,7 @@ func TestLoadSessionDetailIncludesUserImages(t *testing.T) {
 }
 
 func TestHandleFileImageReadsLocalPNG(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "测试图片.png")
+	path := filepath.Join(testTempDir(t), "测试图片.png")
 	png := mustDecodeBase64(t, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 	if err := os.WriteFile(path, png, 0o644); err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestHandleFileImageReadsLocalPNG(t *testing.T) {
 }
 
 func TestHandleFileImageRejectsNonImageAndOversize(t *testing.T) {
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	textPath := filepath.Join(dir, "note.txt")
 	if err := os.WriteFile(textPath, []byte("not an image"), 0o644); err != nil {
 		t.Fatal(err)

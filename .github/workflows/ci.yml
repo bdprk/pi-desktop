@@ -19,6 +19,8 @@ jobs:
           cache: true
 
       - name: Run tests
+        env:
+          PI_OFFLINE: "1"
         run: go test -count=1 ./...
 
       - name: Build

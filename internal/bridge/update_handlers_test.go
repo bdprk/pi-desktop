@@ -65,7 +65,7 @@ func TestHandleUpdateCheck(t *testing.T) {
 }
 
 func TestHandleUpdateDownload(t *testing.T) {
-	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("LOCALAPPDATA", testTempDir(t))
 	downloadServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/bdprk/pi-desktop/releases/latest":
@@ -114,7 +114,7 @@ func TestHandleUpdateDownload(t *testing.T) {
 }
 
 func TestValidateUpdateExecutable(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	t.Setenv("LOCALAPPDATA", root)
 	dir := filepath.Join(root, "pi-desktop", "updates")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -163,7 +163,7 @@ func TestSanitizeUpdateVersion(t *testing.T) {
 }
 
 func TestVerifyAssetDigest(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "asset.exe")
+	path := filepath.Join(testTempDir(t), "asset.exe")
 	data := []byte("MZdigest-check")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
