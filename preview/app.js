@@ -33,7 +33,8 @@ const STRINGS = {
   changedFiles: ["工作区改动文件", "Changed files"],
   cacheHit: ["缓存命中", "Cache hit"],
   backendConnected: ["已连接 Go 后端 API", "Connected to Go backend API"],
-  localMode: ["本地预览模式 · 已回退 state.js", "Local preview mode · using state.js"],
+  localMode: ["本地预览模式", "Local preview mode"],
+  backendUnavailable: ["无法连接桌面后端：{message}", "Could not reach the desktop backend: {message}"],
   apiBadge: ["API", "API"],
   localBadge: ["LOCAL", "LOCAL"],
   searchPlaceholder: ["搜索对话、项目与 memlog…", "Search conversations, projects and memlog…"],
@@ -1190,8 +1191,8 @@ function ensureState() {
 
   state.projects = Array.isArray(state.projects) ? state.projects.map(normalizeProject) : [];
   state.conversations = Array.isArray(state.conversations) ? state.conversations.map(normalizeConversation) : [];
-  state.models = Array.isArray(state.models) && state.models.length ? state.models.map(normalizeModel) : [normalizeModel({ id: "group/ds", name: "DeepSeek (group/ds)", provider: "magpie", nativeThink: true })];
-  state.modelIndex = Math.min(state.modelIndex, state.models.length - 1);
+  state.models = Array.isArray(state.models) ? state.models.map(normalizeModel) : [];
+  state.modelIndex = state.models.length ? Math.min(state.modelIndex, state.models.length - 1) : 0;
   state.mcpServers = normalizeMcpServers(state.mcpServers || []);
   state.extensions = normalizeExtensions(state.extensions || []);
   state.allSkills = applySkillEnabledOverrides(normalizeSkills(state.allSkills || []));
@@ -1204,9 +1205,6 @@ function ensureState() {
     conversation.running = Boolean(conversation.running);
     conversation.turns = conversation.turns.map((turn, index) => {
       const normalized = normalizeTurn(turn, index);
-      if (!normalized.files.length && !normalized.turnFilesResolved) {
-        normalized.files = demoFilesFor(conversation.id, normalized.id);
-      }
       if (normalized.files.length) normalized.turnFilesResolved = true;
       return normalized;
     });
@@ -1227,24 +1225,6 @@ function ensureState() {
   if (active && !active.files.length) active.files = collectConvFiles(active);
 }
 
-function demoFilesFor(conversationId, turnId) {
-  const key = `${conversationId}:${turnId}`;
-  if (key === "c1:t1") {
-    return state.files.map((file) => normalizeFile(file));
-  }
-  if (key === "c1:t2") {
-    return [normalizeFile("src/sleep.ae")];
-  }
-  if (key === "c2:t3") {
-    return [
-      normalizeFile({ path: "preview/index.html", additions: 186, deletions: 42, diff: "@@ -1,4 +1,8 @@\n+ New global search overlay\n+ Window API bindings\n-  Legacy topbar search\n" }),
-      normalizeFile({ path: "preview/app.js", additions: 640, deletions: 210, diff: "@@ -1,3 +1,9 @@\n+ API-first bootstrap\n+ Graceful state.js fallback\n+ Global keyboard registry\n" }),
-      normalizeFile({ path: "preview/styles.css", additions: 36, deletions: 8, diff: "@@ -620,3 +620,10 @@\n+ Nova motion tokens\n+ Custom search overlay\n" })
-    ];
-  }
-  return [];
-}
-
 function collectConvFiles(conversation) {
   const map = new Map();
   for (const file of conversation.files || []) {
@@ -1253,12 +1233,6 @@ function collectConvFiles(conversation) {
   }
   for (const turn of conversation.turns || []) {
     for (const file of turn.files || []) {
-      const normalized = normalizeFile(file);
-      if (normalized) map.set(normalized.path, normalized);
-    }
-  }
-  if (!map.size && conversation.id === "c1") {
-    for (const file of state.files) {
       const normalized = normalizeFile(file);
       if (normalized) map.set(normalized.path, normalized);
     }
@@ -1451,26 +1425,26 @@ function applyBootstrap(raw) {
     applySettings(root.settings);
     state.settingsLoaded = true;
   }
-  if (Array.isArray(root.projects) && root.projects.length) {
+  if (Array.isArray(root.projects)) {
     state.projects = root.projects.map(normalizeProject);
   }
-  if (Array.isArray(root.files) && root.files.length) {
+  if (Array.isArray(root.files)) {
     state.files = normalizeFiles(root.files);
   }
   const conversations = root.conversations || root.sessions;
-  if (Array.isArray(conversations) && conversations.length) {
+  if (Array.isArray(conversations)) {
     state.conversations = conversations.map(normalizeConversation);
   }
   const models = extractModels(root.models || root.modelList || root.providers || (Array.isArray(root.models) ? root.models : null));
-  if (models.length) {
+  if (Array.isArray(root.models) || Array.isArray(root.modelList) || Array.isArray(root.providers) || Array.isArray(models)) {
     state.models = models;
     state.modelIndex = 0;
     state.modelsLoadedFromApi = true;
   }
   const mcpRaw = root.mcpServers || root.mcp || root.mcpConfig;
-  if (mcpRaw) state.mcpServers = normalizeMcpServers(mcpRaw);
-  if (root.extensions) state.extensions = normalizeExtensions(root.extensions);
-  if (root.skills) state.allSkills = applySkillEnabledOverrides(normalizeSkills(root.skills));
+  if (Array.isArray(mcpRaw)) state.mcpServers = normalizeMcpServers(mcpRaw);
+  if (Array.isArray(root.extensions)) state.extensions = normalizeExtensions(root.extensions);
+  if (Array.isArray(root.skills)) state.allSkills = applySkillEnabledOverrides(normalizeSkills(root.skills));
   if (Array.isArray(root.heatmap)) {
     state.heatmapCache.total = normalizeHeatmapDays(root.heatmap);
   } else if (root.heatmap?.days) {
@@ -1484,24 +1458,57 @@ function applyBootstrap(raw) {
 }
 
 async function bootstrap() {
-  try {
-    const data = await API.request("/api/bootstrap", { timeout: 2600 });
-    state.backendOnline = true;
-    applyBootstrap(data);
-    ensureState();
-    renderAll();
-    updateWindowButton();
-    connectChatStream();
-    loadSettingsFromServer();
-    loadModels().catch(() => {});
-    const firstHistory = state.conversations.find((item) => !item.archived && item.sessionId) || state.conversations.find((item) => item.sessionId);
-    if (firstHistory) void loadSessionDetail(firstHistory);
-  } catch {
-    state.backendOnline = false;
-    closeChatStream();
-    showToast(t("localMode"), "info", 2200);
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const data = await API.request("/api/bootstrap", { timeout: 8000 });
+      state.backendOnline = true;
+      applyBootstrap(data);
+      ensureState();
+      renderAll();
+      updateWindowButton();
+      connectChatStream();
+      loadSettingsFromServer();
+      loadModels().catch(() => {});
+      void loadSessionsWhenReady();
+      const firstHistory = state.conversations.find((item) => !item.archived && item.sessionId) || state.conversations.find((item) => item.sessionId);
+      if (firstHistory) void loadSessionDetail(firstHistory);
+      renderSettingsBadge();
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) await delay(700 + attempt * 500);
+    }
   }
+  state.backendOnline = false;
+  closeChatStream();
+  showToast(t("backendUnavailable", { message: lastError?.message || String(lastError || "") }), "danger", 3200);
   renderSettingsBadge();
+}
+
+async function loadSessionsWhenReady(maxAttempts = 40) {
+  if (!state.backendOnline) return;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const data = await API.request("/api/sessions", { timeout: 6000 });
+      const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+      const projects = Array.isArray(data?.projects) ? data.projects : null;
+      if (sessions.length || data?.lastScanAt) {
+        if (sessions.length) {
+          state.conversations = sessions.map(normalizeConversation);
+          if (projects) state.projects = projects.map(normalizeProject);
+          ensureState();
+          renderAll();
+          const firstHistory = state.conversations.find((item) => !item.archived && item.sessionId) || state.conversations.find((item) => item.sessionId);
+          if (firstHistory) void loadSessionDetail(firstHistory);
+        }
+        return;
+      }
+    } catch {
+      // The bridge is still starting; keep polling briefly.
+    }
+    await delay(1200);
+  }
 }
 
 async function loadModels() {
@@ -4434,6 +4441,10 @@ function syncConversationSession(conversation, payload = {}) {
   if (payload.sessionPath) conversation.sessionPath = String(payload.sessionPath);
   if (payload.cwd) conversation.cwd = String(payload.cwd);
   if (payload.projectPath) conversation.projectPath = String(payload.projectPath);
+  if (conversation.titlePending && conversation.sessionId && !conversation.titleSummarized && !conversation.titleChangedManually) {
+    conversation.titlePending = false;
+    void requestSessionSummary(conversation);
+  }
 }
 
 function syncBridgeStatus(status = {}, allowIdleFinalize = false) {
@@ -5262,23 +5273,21 @@ async function requestSessionSummary(conversation) {
     conversation.titleSummarizing = false;
     return;
   }
-  let sid = conversation.sessionId || conversation.id;
-  if (!conversation.sessionId && sid.startsWith("c_")) {
-    try {
-      const status = await API.request("/api/chat/status", { timeout: 3000 });
-      const statusSid = status?.sessionId || status?.data?.sessionId || status?.status?.sessionId;
-      if (statusSid) {
-        conversation.sessionId = String(statusSid);
-        sid = conversation.sessionId;
-      }
-    } catch {
-      // Fall back to the known conversation identifier.
-    }
+  const sid = String(conversation.sessionId || "").trim();
+  if (!sid || sid.startsWith("c_")) {
+    // Never borrow the globally active pi session: it may belong to another
+    // conversation and would write a title onto the wrong session.
+    conversation.titlePending = true;
+    conversation.titleSummarizing = false;
+    return;
   }
   const body = {
     sessionId: sid,
     sessionPath: conversation.sessionPath || "",
     id: sid,
+    model: chatModelRef(),
+    provider: state.models[state.modelIndex]?.provider || "",
+    modelId: state.models[state.modelIndex]?.id || "",
     user: String(first.user || ""),
     reply: String(first.reply || "")
   };

@@ -1830,6 +1830,13 @@ func (d *DesktopSettings) Normalize() {
 // LoadDesktopSettings reads desktop-settings.json. Missing values fall back to
 // defaults, so older or partially written files remain usable.
 func (s *Store) LoadDesktopSettings() (*DesktopSettings, error) {
+	lock := lockFor(s.DesktopSettingsPath())
+	lock.Lock()
+	defer lock.Unlock()
+	return s.loadDesktopSettingsUnlocked()
+}
+
+func (s *Store) loadDesktopSettingsUnlocked() (*DesktopSettings, error) {
 	data, err := readFileMaybe(s.DesktopSettingsPath())
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", s.DesktopSettingsPath(), err)
@@ -1849,6 +1856,13 @@ func (s *Store) LoadDesktopSettings() (*DesktopSettings, error) {
 
 // SaveDesktopSettings writes desktop-settings.json atomically.
 func (s *Store) SaveDesktopSettings(settings *DesktopSettings) error {
+	lock := lockFor(s.DesktopSettingsPath())
+	lock.Lock()
+	defer lock.Unlock()
+	return s.saveDesktopSettingsUnlocked(settings)
+}
+
+func (s *Store) saveDesktopSettingsUnlocked(settings *DesktopSettings) error {
 	if settings == nil {
 		return errors.New("desktop settings are nil")
 	}
@@ -1856,9 +1870,6 @@ func (s *Store) SaveDesktopSettings(settings *DesktopSettings) error {
 	if strings.TrimSpace(settings.MemlogDataDir) == "" {
 		settings.MemlogDataDir = s.MemlogDataDir()
 	}
-	lock := lockFor(s.DesktopSettingsPath())
-	lock.Lock()
-	defer lock.Unlock()
 	data, err := marshalJSONIndent(settings)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", s.DesktopSettingsPath(), err)
@@ -1868,7 +1879,10 @@ func (s *Store) SaveDesktopSettings(settings *DesktopSettings) error {
 
 // UpdateDesktopSettings loads, mutates, and saves the desktop preferences.
 func (s *Store) UpdateDesktopSettings(mutate func(*DesktopSettings) error) (*DesktopSettings, error) {
-	settings, err := s.LoadDesktopSettings()
+	lock := lockFor(s.DesktopSettingsPath())
+	lock.Lock()
+	defer lock.Unlock()
+	settings, err := s.loadDesktopSettingsUnlocked()
 	if err != nil {
 		return nil, err
 	}
@@ -1877,7 +1891,7 @@ func (s *Store) UpdateDesktopSettings(mutate func(*DesktopSettings) error) (*Des
 			return nil, err
 		}
 	}
-	if err := s.SaveDesktopSettings(settings); err != nil {
+	if err := s.saveDesktopSettingsUnlocked(settings); err != nil {
 		return nil, err
 	}
 	return settings, nil

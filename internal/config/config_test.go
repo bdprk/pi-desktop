@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -453,6 +454,42 @@ func TestDesktopSettingsDefaultsAndRoundTrip(t *testing.T) {
 	if repaired.Theme != ThemeLight || repaired.Language != LanguageChinese ||
 		repaired.ToolPreset != ToolPresetDefault || repaired.MCPExposure != ExposureCodemode {
 		t.Fatalf("invalid settings were not normalized: %#v", repaired)
+	}
+}
+
+func TestUpdateDesktopSettingsSerializesConcurrentPatches(t *testing.T) {
+	store := NewStore(t.TempDir())
+	const writers = 8
+	var wg sync.WaitGroup
+	wg.Add(writers)
+	for i := 0; i < writers; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			_, err := store.UpdateDesktopSettings(func(settings *DesktopSettings) error {
+				if i%2 == 0 {
+					settings.Theme = ThemeDark
+				} else {
+					settings.Language = LanguageEnglish
+				}
+				return nil
+			})
+			if err != nil {
+				t.Errorf("UpdateDesktopSettings[%d]: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	final, err := store.LoadDesktopSettings()
+	if err != nil {
+		t.Fatalf("LoadDesktopSettings: %v", err)
+	}
+	if final.Theme != ThemeDark {
+		t.Fatalf("theme patch lost: %#v", final)
+	}
+	if final.Language != LanguageEnglish {
+		t.Fatalf("language patch lost: %#v", final)
 	}
 }
 
