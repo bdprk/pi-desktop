@@ -47,7 +47,15 @@ func Start(ctx context.Context, opts LaunchOptions) (*Client, error) {
 		args = append(args, "--model", opts.Model)
 	}
 	if opts.Thinking != "" {
-		args = append(args, "--thinking", opts.Thinking)
+		level := strings.ToLower(strings.TrimSpace(opts.Thinking))
+		switch level {
+		case "ultra", "max":
+			level = "xhigh"
+		}
+		switch level {
+		case "off", "minimal", "low", "medium", "high", "xhigh":
+			args = append(args, "--thinking", level)
+		}
 	}
 	switch opts.ToolPreset {
 	case "none":
