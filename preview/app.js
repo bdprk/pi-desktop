@@ -3195,7 +3195,6 @@ function renderModelEffortFooter(model) {
   footer.innerHTML = `
     <div class="model-effort-head">
       <span>${t("thinkingLevel")}</span>
-      <span id="effortCurLabel">${escapeHtml(effortLabel(efforts[current]))}</span>
     </div>
     <div class="effort-segments">
       ${efforts.map((effort, index) => `<button type="button" class="effort-segment${index === current ? " active" : ""}" data-effort-index="${index}">${escapeHtml(effortLabel(effort))}</button>`).join("")}
@@ -3207,8 +3206,6 @@ function renderModelEffortFooter(model) {
       model.effortIdx = Math.max(0, Math.min(index, efforts.length - 1));
       const label = effortLabel(efforts[model.effortIdx]);
       footer.querySelectorAll(".effort-segment").forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === model.effortIdx));
-      const currentLabel = $("effortCurLabel");
-      if (currentLabel) currentLabel.textContent = label;
       $("modelLabel").textContent = `${model.id} · ${label}`;
       persistPrefs();
     };
