@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 )
 
 // Client manages one `pi --mode rpc` child process over NDJSON stdio.
@@ -76,10 +75,7 @@ func Start(ctx context.Context, opts LaunchOptions) (*Client, error) {
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
+	hideWindow(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
