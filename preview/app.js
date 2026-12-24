@@ -4245,6 +4245,7 @@ function newChat(projectId = null) {
   state.rightTab = "files";
   state.activeFilePath = null;
   renderAll();
+  setRunningUI(false);
   $("composerInput").focus();
 }
 
