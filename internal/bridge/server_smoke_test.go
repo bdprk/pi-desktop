@@ -16,8 +16,23 @@ import (
 
 	"github.com/bdprk/pi-desktop/internal/bridge"
 	"github.com/bdprk/pi-desktop/internal/config"
+	piresolve "github.com/bdprk/pi-desktop/internal/pi"
 	"github.com/bdprk/pi-desktop/internal/session"
 )
+
+const realPiTestEnv = "PI_DESKTOP_REAL_PI"
+
+// requireRealPi keeps tests that need a real local pi installation opt-in.
+// Ordinary CI has no pi CLI on PATH and must not fail because of that.
+func requireRealPi(t *testing.T) {
+	t.Helper()
+	if os.Getenv(realPiTestEnv) != "1" && os.Getenv("PI_DESKTOP_REAL_E2E") != "1" {
+		t.Skipf("set %s=1 to run tests that need the real pi CLI", realPiTestEnv)
+	}
+	if _, err := piresolve.ResolveExecutable(); err != nil {
+		t.Skipf("pi CLI is not available: %v", err)
+	}
+}
 
 func TestBridgeSmoke(t *testing.T) {
 	root := t.TempDir()
@@ -109,8 +124,19 @@ func TestBridgeSmoke(t *testing.T) {
 	if got := len(bootstrap["sessions"].([]any)); got != 1 {
 		t.Fatalf("sessions=%d want 1", got)
 	}
-	if pi, ok := bootstrap["pi"].(map[string]any); !ok || pi["found"] != true {
-		t.Fatalf("pi status=%v", bootstrap["pi"])
+	piInfo, ok := bootstrap["pi"].(map[string]any)
+	if !ok {
+		t.Fatalf("pi status missing: %v", bootstrap["pi"])
+	}
+	if _, err := piresolve.ResolveExecutable(); err == nil {
+		if piInfo["found"] != true {
+			t.Fatalf("pi status=%v, want found=true because pi is on PATH", piInfo)
+		}
+	} else {
+		if piInfo["found"] != false {
+			t.Fatalf("pi status=%v, want found=false because pi is not on PATH", piInfo)
+		}
+		t.Logf("pi CLI unavailable; smoke test continues without a real pi: %v", piInfo["error"])
 	}
 
 	status, heat := request("GET", "/api/heatmap?range=7", nil)
@@ -194,6 +220,7 @@ func TestBridgeSmoke(t *testing.T) {
 }
 
 func TestRealBootstrap(t *testing.T) {
+	requireRealPi(t)
 	store, err := session.OpenDefaultStore()
 	if err != nil {
 		t.Skip(err)
