@@ -17,6 +17,73 @@ func fixedNow() time.Time {
 	return time.Date(2026, 12, 23, 12, 0, 0, 0, testLocation)
 }
 
+func TestDefaultSessionsDirHonorsAgentDirEnvironment(t *testing.T) {
+	home := t.TempDir()
+	agent := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PI_CODING_AGENT_DIR", agent)
+	t.Setenv("PI_AGENT_DIR", filepath.Join(home, "ignored"))
+
+	got, err := DefaultSessionsDir()
+	if err != nil {
+		t.Fatalf("DefaultSessionsDir: %v", err)
+	}
+	want := filepath.Join(agent, "sessions")
+	if filepath.Clean(got) != filepath.Clean(want) {
+		t.Fatalf("DefaultSessionsDir = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultSessionsDirFallsBackToAgentDirAlias(t *testing.T) {
+	agent := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("PI_AGENT_DIR", agent)
+
+	got, err := DefaultSessionsDir()
+	if err != nil {
+		t.Fatalf("DefaultSessionsDir: %v", err)
+	}
+	want := filepath.Join(agent, "sessions")
+	if filepath.Clean(got) != filepath.Clean(want) {
+		t.Fatalf("DefaultSessionsDir = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultSessionsDirFallsBackToHomeAgentDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("PI_AGENT_DIR", "")
+
+	got, err := DefaultSessionsDir()
+	if err != nil {
+		t.Fatalf("DefaultSessionsDir: %v", err)
+	}
+	want := filepath.Join(home, ".pi", "agent", "sessions")
+	if filepath.Clean(got) != filepath.Clean(want) {
+		t.Fatalf("DefaultSessionsDir = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultSessionsDirExpandsTildeInAgentDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PI_CODING_AGENT_DIR", "~/custom-agent")
+	t.Setenv("PI_AGENT_DIR", "")
+
+	got, err := DefaultSessionsDir()
+	if err != nil {
+		t.Fatalf("DefaultSessionsDir: %v", err)
+	}
+	want := filepath.Join(home, "custom-agent", "sessions")
+	if filepath.Clean(got) != filepath.Clean(want) {
+		t.Fatalf("DefaultSessionsDir = %q, want %q", got, want)
+	}
+}
+
 func TestStoreScansSessionsAndProjects(t *testing.T) {
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
