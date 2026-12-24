@@ -3,17 +3,16 @@ package bridge
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/bdprk/pi-desktop/internal/config"
+	"github.com/bdprk/pi-desktop/internal/pi"
 )
 
 const (
@@ -90,12 +89,16 @@ func (s *Server) maybeGenerateTitle(sessionID, userText, assistantText string) {
 // summarizeSessionTitle synchronously generates, persists and broadcasts a title
 // within the caller's context deadline (the HTTP handler caps this at 8s).
 func (s *Server) summarizeSessionTitle(ctx context.Context, sessionID, userText, assistantText string) string {
+	return s.summarizeSessionTitleWithModel(ctx, sessionID, userText, assistantText, "")
+}
+
+func (s *Server) summarizeSessionTitleWithModel(ctx context.Context, sessionID, userText, assistantText, preferredModel string) string {
 	titleGenMu.Lock()
 	titleGenState[sessionID] = true
 	titleGenExplicitAt[sessionID] = time.Now()
 	titleGenMu.Unlock()
 
-	title := s.generateSessionTitle(ctx, userText, assistantText, sessionID, "")
+	title := s.generateSessionTitle(ctx, userText, assistantText, sessionID, preferredModel)
 	_ = s.persistAndBroadcastTitle(ctx, sessionID, title)
 	return title
 }
@@ -118,28 +121,12 @@ func (s *Server) preferredTitleModel(sessionID, preferredModel string) (string, 
 		}
 	}
 	if strings.TrimSpace(preferredModel) != "" {
-		modelID = strings.TrimSpace(preferredModel)
-	}
-	if modelID == "" && s != nil && s.chat != nil {
-		status := s.chat.Status()
-		switch value := status.Model.(type) {
-		case map[string]any:
-			if id, ok := value["id"].(string); ok {
-				modelID = strings.TrimSpace(id)
-			}
-			if p, ok := value["provider"].(string); ok {
-				provider = strings.TrimSpace(p)
-			}
-		case string:
-			raw := strings.TrimSpace(value)
-			if p, id, found := strings.Cut(raw, "/"); found {
-				if provider == "" {
-					provider = strings.TrimSpace(p)
-				}
-				modelID = strings.TrimSpace(id)
-			} else {
-				modelID = raw
-			}
+		value := strings.TrimSpace(preferredModel)
+		if p, id, found := strings.Cut(value, "/"); found {
+			provider = strings.TrimSpace(p)
+			modelID = strings.TrimSpace(id)
+		} else {
+			modelID = value
 		}
 	}
 	return provider, modelID
@@ -219,16 +206,6 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 		return "", false
 	}
 
-	models, err := s.config.ListModels()
-	if err != nil || len(models) == 0 {
-		return "", false
-	}
-	doc, _ := s.config.LoadModels()
-	candidates := orderTitleModels(models, prefProvider, prefModel)
-	if len(candidates) == 0 {
-		return "", false
-	}
-
 	u := truncateRunes(userText, 300)
 	a := truncateRunes(assistantText, 300)
 	prompt := "请用6到16个字为下面这段对话生成一个简洁的摘要标题。要求：直接输出标题本身，不要引号、不要句号、不要任何解释或前缀。\n\n"
@@ -239,19 +216,79 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 		prompt += "助手：" + a
 	}
 
-	client := &http.Client{Timeout: titleGenTimeout}
+	// Always route title generation through the pi CLI. Making a direct HTTP
+	// call from the Go bridge shows up as "Go-http-client" in magpie usage and
+	// bypasses the pi runtime entirely.
+	tried := map[string]bool{}
+	if strings.TrimSpace(prefModel) != "" {
+		ref := strings.TrimSpace(prefModel)
+		if strings.TrimSpace(prefProvider) != "" && !strings.Contains(ref, "/") {
+			ref = strings.TrimSpace(prefProvider) + "/" + ref
+		}
+		tried[ref] = true
+		if title, ok := s.generateTitleViaPi(ctx, ref, prompt); ok && title != "" {
+			return title, true
+		}
+	}
+
+	models, err := s.config.ListModels()
+	if err != nil || len(models) == 0 {
+		return "", false
+	}
+	candidates := orderTitleModels(models, prefProvider, prefModel)
 	attempts := 0
 	for _, m := range candidates {
 		if attempts >= titleMaxModelAttempts || ctx.Err() != nil {
 			break
 		}
+		ref := strings.TrimSpace(m.Provider + "/" + m.ID)
+		if tried[ref] {
+			continue
+		}
 		attempts++
-		title, ok := requestModelTitle(ctx, client, doc, m, prompt)
+		title, ok := s.generateTitleViaPi(ctx, ref, prompt)
 		if ok && title != "" {
 			return title, true
 		}
 	}
 	return "", false
+}
+
+func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string) (string, bool) {
+	exe, err := pi.ResolveExecutable()
+	if err != nil {
+		return "", false
+	}
+	args := []string{
+		"-p",
+		"--no-session",
+		"--no-tools",
+		"--no-extensions",
+		"--no-mcp",
+		"--no-skills",
+		"--no-context-files",
+	}
+	if strings.TrimSpace(modelRef) != "" {
+		args = append(args, "--model", strings.TrimSpace(modelRef))
+	}
+	args = append(args, "--thinking", "off", prompt)
+
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if s.logger != nil {
+			s.logger.Debug("pi title generation failed",
+				"model", modelRef,
+				"error", err,
+				"stderr", truncateString(stderr.String(), 300))
+		}
+		return "", false
+	}
+	title := cleanGeneratedTitle(stdout.String())
+	return title, title != ""
 }
 
 func orderTitleModels(models []config.ModelInfo, prefProvider, prefModel string) []config.ModelInfo {
@@ -261,9 +298,6 @@ func orderTitleModels(models []config.ModelInfo, prefProvider, prefModel string)
 	seen := make(map[string]bool, len(models))
 	var preferred, fast, rest, reasoning []config.ModelInfo
 	for _, m := range models {
-		if !isOpenAICompatibleModel(m) {
-			continue
-		}
 		key := m.Provider + "\x00" + m.ID
 		if seen[key] {
 			continue
@@ -297,23 +331,6 @@ func orderTitleModels(models []config.ModelInfo, prefProvider, prefModel string)
 	return out
 }
 
-func isOpenAICompatibleModel(m config.ModelInfo) bool {
-	if strings.TrimSpace(m.BaseURL) == "" {
-		return false
-	}
-	if t := strings.ToLower(strings.TrimSpace(m.Type)); t != "" && t != "chat" {
-		return false
-	}
-	api := strings.ToLower(strings.TrimSpace(m.API))
-	if api == "" {
-		return true
-	}
-	if containsAnyString(api, "anthropic", "google", "gemini", "bedrock", "responses") {
-		return false
-	}
-	return containsAnyString(api, "openai", "completions", "chat")
-}
-
 func containsAnyString(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if strings.Contains(s, sub) {
@@ -321,111 +338,6 @@ func containsAnyString(s string, subs ...string) bool {
 		}
 	}
 	return false
-}
-
-func requestModelTitle(ctx context.Context, client *http.Client, doc *config.ModelsFile, m config.ModelInfo, prompt string) (string, bool) {
-	reqBody, err := json.Marshal(map[string]any{
-		"model":       m.ID,
-		"max_tokens":  32,
-		"temperature": 0.2,
-		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
-		},
-	})
-	if err != nil {
-		return "", false
-	}
-
-	base := strings.TrimRight(strings.TrimSpace(m.BaseURL), "/")
-	endpoint := base + "/chat/completions"
-	if strings.HasSuffix(base, "/chat/completions") {
-		endpoint = base
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
-	if err != nil {
-		return "", false
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	var prov *config.ProviderConfig
-	if doc != nil {
-		prov = doc.Providers[m.Provider]
-	}
-	if prov != nil {
-		for k, v := range prov.Headers {
-			if strings.TrimSpace(k) != "" {
-				req.Header.Set(k, v)
-			}
-		}
-		for _, mc := range prov.Models {
-			if mc.ID == m.ID {
-				for k, v := range mc.Headers {
-					if strings.TrimSpace(k) != "" {
-						req.Header.Set(k, v)
-					}
-				}
-				break
-			}
-		}
-		if prov.AuthHeader == nil || *prov.AuthHeader {
-			if key := resolveProviderAPIKey(prov.APIKey, m.Provider); key != "" {
-				req.Header.Set("Authorization", "Bearer "+key)
-			}
-		}
-	} else if key := resolveProviderAPIKey("", m.Provider); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return "", false
-	}
-
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed); err != nil || len(parsed.Choices) == 0 {
-		return "", false
-	}
-	title := cleanGeneratedTitle(parsed.Choices[0].Message.Content)
-	return title, title != ""
-}
-
-func resolveProviderAPIKey(rawKey, provider string) string {
-	key := strings.TrimSpace(rawKey)
-	if strings.HasPrefix(key, "${") && strings.HasSuffix(key, "}") {
-		key = strings.TrimSpace(os.Getenv(key[2 : len(key)-1]))
-	} else if strings.HasPrefix(key, "$") {
-		key = strings.TrimSpace(os.Getenv(key[1:]))
-	} else if key != "" && strings.ToUpper(key) == key && !strings.ContainsAny(key, " \t") {
-		isEnvName := len(key) >= 3
-		for i, r := range key {
-			if r == '_' || r >= 'A' && r <= 'Z' || i > 0 && r >= '0' && r <= '9' {
-				continue
-			}
-			isEnvName = false
-			break
-		}
-		if isEnvName {
-			if envVal := strings.TrimSpace(os.Getenv(key)); envVal != "" {
-				key = envVal
-			}
-		}
-	}
-	if key != "" {
-		return key
-	}
-	envName := strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(strings.TrimSpace(provider))) + "_API_KEY"
-	return strings.TrimSpace(os.Getenv(envName))
 }
 
 func truncateRunes(s string, max int) string {

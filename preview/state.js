@@ -197,3 +197,21 @@ export const initialState = {
   ],
   activeFilePath: "src/sleep.ae"
 };
+
+// The rich fixture above is a design preview only. Real app boots must start
+// from an empty dataset so missing backend data can never masquerade as real
+// conversations, models or files. Opt in with `?demo=1` for UI work.
+const demoMode = typeof window !== "undefined"
+  && new URLSearchParams(window.location.search).get("demo") === "1";
+if (!demoMode) {
+  initialState.projects = [];
+  initialState.conversations = [];
+  initialState.models = [];
+  initialState.heatmapData = [];
+  initialState.allSkills = [];
+  initialState.extensions = [];
+  initialState.mcpServers = [];
+  initialState.files = [];
+  initialState.activeConvId = null;
+  initialState.activeFilePath = "";
+}

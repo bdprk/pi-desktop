@@ -111,10 +111,14 @@ type Server struct {
 	windowMu sync.RWMutex
 	window   WindowActions
 
-	piMu     sync.Mutex
-	piCache  PiStatus
-	piModels []DiscoveredModel
-	piAt     time.Time
+	piMu      sync.Mutex
+	piCache   PiStatus
+	piModels  []DiscoveredModel
+	piAt      time.Time
+	piProbing bool
+
+	initialScanMu      sync.Mutex
+	initialScanStarted bool
 
 	chat *chatManager
 
@@ -654,12 +658,58 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ensureInitialScan(ctx context.Context) {
+	if s == nil || s.sessions == nil {
+		return
+	}
 	if !s.sessions.LastScanTime().IsZero() {
 		return
 	}
-	scanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	_ = s.sessions.Refresh(scanCtx)
+	s.initialScanMu.Lock()
+	if s.initialScanStarted || !s.sessions.LastScanTime().IsZero() {
+		s.initialScanMu.Unlock()
+		return
+	}
+	s.initialScanStarted = true
+	s.initialScanMu.Unlock()
+
+	// Never block the first paint on a cold session index. Large histories can
+	// take tens of seconds to scan; the frontend polls /api/sessions while the
+	// scan runs in the background.
+	base := s.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scanCtx, cancel := context.WithTimeout(base, 30*time.Second)
+		defer cancel()
+		if err := s.sessions.Refresh(scanCtx); err != nil {
+			s.initialScanMu.Lock()
+			s.initialScanStarted = false
+			s.initialScanMu.Unlock()
+			if s.logger != nil {
+				s.logger.Warn("initial session scan failed", "error", err)
+			}
+			return
+		}
+		if s.chat != nil {
+			s.chat.publishBridge("sessions_updated", map[string]any{
+				"generatedAt": s.sessions.Snapshot().GeneratedAt,
+				"generation":  s.sessions.Snapshot().Generation,
+			})
+		}
+	}()
+
+	// Give tiny local histories a short grace period so the first response is
+	// still useful, but do not make the UI wait for a full 30s crawl.
+	timer := time.NewTimer(900 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 func (s *Server) handleHeatmap(w http.ResponseWriter, r *http.Request) {
@@ -781,6 +831,9 @@ func (s *Server) handleSessionSummarize(w http.ResponseWriter, r *http.Request) 
 		UserText      string `json:"userText"`
 		Assistant     string `json:"assistant"`
 		AssistantText string `json:"assistantText"`
+		Model         string `json:"model"`
+		ModelID       string `json:"modelId"`
+		Provider      string `json:"provider"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
@@ -823,7 +876,14 @@ func (s *Server) handleSessionSummarize(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	title := s.summarizeSessionTitle(ctx, sessionID, userText, assistantText)
+	preferredModel := strings.TrimSpace(req.Model)
+	if preferredModel == "" && strings.TrimSpace(req.Provider) != "" && strings.TrimSpace(req.ModelID) != "" {
+		preferredModel = strings.TrimSpace(req.Provider) + "/" + strings.TrimSpace(req.ModelID)
+	}
+	if preferredModel == "" {
+		preferredModel = strings.TrimSpace(req.ModelID)
+	}
+	title := s.summarizeSessionTitleWithModel(ctx, sessionID, userText, assistantText, preferredModel)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"sessionId": sessionID,
@@ -1460,36 +1520,31 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	current, err := s.config.LoadDesktopSettings()
+	updated, err := s.config.UpdateDesktopSettings(func(current *config.DesktopSettings) error {
+		baseBytes, err := json.Marshal(current)
+		if err != nil {
+			return err
+		}
+		var merged map[string]json.RawMessage
+		if err := json.Unmarshal(baseBytes, &merged); err != nil {
+			return err
+		}
+		for key, value := range patch {
+			merged[key] = value
+		}
+		mergedBytes, err := json.Marshal(merged)
+		if err != nil {
+			return err
+		}
+		next := &config.DesktopSettings{}
+		if err := json.Unmarshal(mergedBytes, next); err != nil {
+			return err
+		}
+		next.Normalize()
+		*current = *next
+		return nil
+	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	baseBytes, err := json.Marshal(current)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	var merged map[string]json.RawMessage
-	if err := json.Unmarshal(baseBytes, &merged); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	for key, value := range patch {
-		merged[key] = value
-	}
-	mergedBytes, err := json.Marshal(merged)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	updated := &config.DesktopSettings{}
-	if err := json.Unmarshal(mergedBytes, updated); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	updated.Normalize()
-	if err := s.config.SaveDesktopSettings(updated); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -2099,6 +2154,10 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "no active pi session; send a prompt first")
 		return
 	}
+	if !s.chatRequestMatchesActive(req) {
+		writeError(w, http.StatusConflict, "active pi session belongs to a different conversation")
+		return
+	}
 	payload := map[string]any{"type": "steer", "message": message}
 	if len(req.Images) > 0 {
 		payload["images"] = req.Images
@@ -2124,11 +2183,34 @@ func (s *Server) handleChatAbort(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "aborted": false})
 		return
 	}
+	if !s.chatRequestMatchesActive(req) {
+		writeError(w, http.StatusConflict, "active pi session belongs to a different conversation")
+		return
+	}
 	if _, err := s.chat.Command(client, map[string]any{"type": "abort"}, 30*time.Second); err != nil {
 		writeChatError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "aborted": true})
+}
+
+func (s *Server) chatRequestMatchesActive(req ChatRequest) bool {
+	if s == nil || s.chat == nil {
+		return false
+	}
+	sessionID := strings.TrimSpace(req.sessionID())
+	sessionPath := strings.TrimSpace(req.sessionPath())
+	if sessionID == "" && sessionPath == "" {
+		return true
+	}
+	status := s.chat.Status()
+	if sessionPath != "" && status.SessionPath != "" && sameLocalPath(sessionPath, status.SessionPath) {
+		return true
+	}
+	if sessionID != "" && status.SessionID != "" && sessionID == status.SessionID {
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleChatFork(w http.ResponseWriter, r *http.Request) {
@@ -2419,50 +2501,85 @@ func (s *Server) cachedPiStatus(ctx context.Context, force bool) PiStatus {
 
 func (s *Server) cachedPi(ctx context.Context, force bool) (PiStatus, []DiscoveredModel) {
 	s.piMu.Lock()
-	defer s.piMu.Unlock()
 	if !force && !s.piAt.IsZero() && time.Since(s.piAt) < piProbeTTL {
-		return s.piCache, append([]DiscoveredModel(nil), s.piModels...)
+		status := s.piCache
+		models := append([]DiscoveredModel(nil), s.piModels...)
+		s.piMu.Unlock()
+		return status, models
 	}
-	status := PiStatus{}
-	var discovered []DiscoveredModel
+	if s.piProbing {
+		status := s.piCache
+		models := append([]DiscoveredModel(nil), s.piModels...)
+		s.piMu.Unlock()
+		return status, models
+	}
 	exe, err := pi.ResolveExecutable()
 	if err != nil {
-		status.Error = err.Error()
-	} else {
-		status.Found = true
-		status.Path = exe
-		probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		var (
-			version    string
-			versionErr error
-			listOutput string
-			listErr    error
-			wg         sync.WaitGroup
-		)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			version, versionErr = runPiCommand(probeCtx, exe, "--version")
-		}()
-		go func() {
-			defer wg.Done()
-			listOutput, listErr = runPiCommand(probeCtx, exe, "--list-models")
-		}()
-		wg.Wait()
-		if versionErr == nil {
-			status.Version = firstLine(version)
-		} else {
-			status.Error = versionErr.Error()
-		}
-		if listErr == nil {
-			discovered = parseModelList(listOutput)
-		}
+		status := PiStatus{Error: err.Error()}
+		s.piCache = status
+		s.piModels = nil
+		s.piAt = time.Now()
+		s.piMu.Unlock()
+		return status, nil
 	}
+	// Report the executable immediately and probe version/models in the
+	// background. `pi --version` and `pi --list-models` can take seconds each
+	// on a cold Node startup; the first paint must not wait for them.
+	status := PiStatus{Found: true, Path: exe}
+	s.piCache = status
+	s.piProbing = true
+	s.piMu.Unlock()
+
+	go s.probePi(ctx, exe)
+
+	return status, nil
+}
+
+func (s *Server) probePi(ctx context.Context, exe string) {
+	base := s.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(base, 8*time.Second)
+	defer cancel()
+
+	var (
+		version    string
+		versionErr error
+		listOutput string
+		listErr    error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		version, versionErr = runPiCommand(probeCtx, exe, "--version")
+	}()
+	go func() {
+		defer wg.Done()
+		listOutput, listErr = runPiCommand(probeCtx, exe, "--list-models")
+	}()
+	wg.Wait()
+
+	status := PiStatus{Found: true, Path: exe}
+	var discovered []DiscoveredModel
+	if versionErr == nil {
+		status.Version = firstLine(version)
+	} else {
+		status.Error = versionErr.Error()
+	}
+	if listErr == nil {
+		discovered = parseModelList(listOutput)
+	}
+	s.piMu.Lock()
 	s.piCache = status
 	s.piModels = discovered
 	s.piAt = time.Now()
-	return status, append([]DiscoveredModel(nil), discovered...)
+	s.piProbing = false
+	s.piMu.Unlock()
+	if s.chat != nil {
+		s.chat.publishBridge("pi_status", map[string]any{"pi": status})
+	}
 }
 
 func runPiCommand(ctx context.Context, executable string, args ...string) (string, error) {
@@ -3056,6 +3173,17 @@ func (m *chatManager) consume(client piRPCClient, info chatSessionInfo) {
 			m.setRunningFor(client, true)
 		case "agent_settled":
 			workspaceSeq = m.settleClient(client)
+		}
+		m.mu.Lock()
+		sessionID, sessionPath := m.sessionID, m.sessionPath
+		m.mu.Unlock()
+		if event.Raw != nil {
+			if sessionID != "" {
+				event.Raw["sessionId"] = sessionID
+			}
+			if sessionPath != "" {
+				event.Raw["sessionPath"] = sessionPath
+			}
 		}
 		data, err := json.Marshal(event.Raw)
 		if err != nil || event.Raw == nil {
