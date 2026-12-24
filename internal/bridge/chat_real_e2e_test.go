@@ -46,13 +46,14 @@ func TestRealChatE2E(t *testing.T) {
 		close(eventsCh)
 	}()
 
-	// 2. Send real chat prompt matching frontend buildChatPayload
+	// 2. Send real chat prompt matching frontend buildChatPayload (including xhigh & temp sessionId)
 	body, _ := json.Marshal(map[string]any{
+		"sessionId":  "conv_temp_new_1",
 		"message":    "只回复OK两个字",
 		"prompt":     "只回复OK两个字",
 		"cwd":        `D:\用户\trevv\桌面\pi-desktop`,
 		"model":      "magpie/group/ds",
-		"thinking":   "medium",
+		"thinking":   "xhigh",
 		"toolPreset": "default",
 		"codemode":   true,
 	})
