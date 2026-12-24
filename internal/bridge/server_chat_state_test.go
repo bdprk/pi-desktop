@@ -53,7 +53,7 @@ func TestChatLifecycleWaitsForAgentSettledAndPublishesWorkspaceDiff(t *testing.T
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
-	repo := t.TempDir()
+	repo := testTempDir(t)
 	runTestGit(t, repo, "init")
 	runTestGit(t, repo, "config", "user.email", "bridge-test@example.invalid")
 	runTestGit(t, repo, "config", "user.name", "Bridge Test")
@@ -183,7 +183,7 @@ func TestStaleClientEventsDoNotAffectCurrentSession(t *testing.T) {
 	manager.sessions[currentState.key] = currentState
 	manager.focusedKey = currentState.key
 	manager.mu.Unlock()
-	go manager.consume(stale, &chatSessionState{key: "stale", client: stale}, chatSessionInfo{Cwd: t.TempDir()})
+	go manager.consume(stale, &chatSessionState{key: "stale", client: stale}, chatSessionInfo{Cwd: testTempDir(t)})
 	defer manager.Close()
 
 	stale.events <- pi.RPCEvent{Type: "agent_start", Raw: map[string]any{"type": "agent_start"}}
@@ -216,7 +216,7 @@ func TestStaleClientEventsDoNotAffectCurrentSession(t *testing.T) {
 }
 
 func TestChatManagerKeepsIndependentPiProcessPerSession(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	projectDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)

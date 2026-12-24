@@ -34,7 +34,7 @@ func writeSkillFixture(t *testing.T, dir, frontmatterName, body string) string {
 }
 
 func TestHandleChatSendForwardsSkillSlashTextVerbatim(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	projectDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -56,6 +56,15 @@ func TestHandleChatSendForwardsSkillSlashTextVerbatim(t *testing.T) {
 	srv.chat = manager
 
 	client := newScriptedRPCClient()
+	client.events <- pi.RPCEvent{
+		Type:    "response",
+		Command: "get_state",
+		Success: true,
+		Raw: map[string]any{
+			"type": "response", "id": "test-get-state", "command": "get_state", "success": true,
+			"data": map[string]any{"sessionId": "sess-1", "sessionFile": ""},
+		},
+	}
 	launchCh := make(chan pi.LaunchOptions, 1)
 	manager.startRPC = func(_ context.Context, opts pi.LaunchOptions) (piRPCClient, error) {
 		launchCh <- opts
@@ -153,7 +162,7 @@ func TestHandleChatSendForwardsSkillSlashTextVerbatim(t *testing.T) {
 }
 
 func TestResolveSkillPathsHandlesStandaloneAndCwd(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	agentDir := filepath.Join(root, "agent")
 	skillsRoot := filepath.Join(agentDir, "skills")
 	standaloneFile := filepath.Join(skillsRoot, "standalone.md")
