@@ -39,7 +39,7 @@ export const initialState = {
     { id: "toggleLeft", label: "折叠/展开左侧栏", keys: "Ctrl+B" },
     { id: "toggleRight", label: "折叠/展开右侧栏", keys: "Ctrl+Alt+B" },
     { id: "search", label: "搜索对话与项目", keys: "Ctrl+K" },
-    { id: "steer", label: "排队发送 (Follow-up)", keys: "Ctrl+Enter" },
+    { id: "steer", label: "立即插话 (Steer)", keys: "Ctrl+Enter" },
     { id: "archive", label: "归档当前对话", keys: "Ctrl+Alt+A" },
     { id: "settings", label: "打开设置", keys: "Ctrl+," }
   ],
