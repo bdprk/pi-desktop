@@ -963,6 +963,46 @@ function normalizeProject(raw = {}, index = 0) {
   };
 }
 
+function mergeConversationList(rawList) {
+  const incoming = Array.isArray(rawList) ? rawList : [];
+  const byId = new Map(state.conversations.map((conversation) => [conversation.id, conversation]));
+  const bySession = new Map(
+    state.conversations
+      .filter((conversation) => conversation.sessionId || conversation.sessionPath)
+      .map((conversation) => [conversation.sessionId || conversation.sessionPath, conversation])
+  );
+  const merged = [];
+  for (const raw of incoming) {
+    const rawSessionKey = String(raw.sessionId || raw.session_id || raw.filePath || raw.sessionPath || "");
+    const existing = byId.get(String(raw.id || ""))
+      || (rawSessionKey ? bySession.get(rawSessionKey) : null);
+    const normalized = normalizeConversation(raw, merged.length);
+    if (existing) {
+      const liveTurns = existing.turns;
+      const liveRunning = existing.running;
+      const liveMetrics = existing.metrics;
+      Object.assign(existing, normalized);
+      if (liveRunning && Array.isArray(liveTurns) && liveTurns.length) {
+        existing.turns = liveTurns;
+        existing.metrics = liveMetrics;
+        existing.running = true;
+      } else if (liveTurns?.length && !normalized.turns.length) {
+        existing.turns = liveTurns;
+      }
+      merged.push(existing);
+    } else {
+      merged.push(normalized);
+    }
+  }
+  const incomingKeys = new Set(merged.map((conversation) => conversation.id));
+  for (const conversation of state.conversations) {
+    if (conversation.running && !incomingKeys.has(conversation.id)) {
+      merged.unshift(conversation);
+    }
+  }
+  state.conversations = merged;
+}
+
 function normalizeModel(raw = {}, index = 0) {
   const provider = raw.provider || raw.providerName || "custom";
   const id = raw.id || raw.model || `model_${index + 1}`;
@@ -1209,7 +1249,7 @@ function ensureState() {
   }));
 
   state.projects = Array.isArray(state.projects) ? state.projects.map(normalizeProject) : [];
-  state.conversations = Array.isArray(state.conversations) ? state.conversations.map(normalizeConversation) : [];
+  state.conversations = Array.isArray(state.conversations) ? state.conversations : [];
   state.models = Array.isArray(state.models) ? state.models.map(normalizeModel) : [];
   state.modelIndex = state.models.length ? Math.min(state.modelIndex, state.models.length - 1) : 0;
   applySavedModelSelection();
@@ -1223,10 +1263,13 @@ function ensureState() {
     conversation.unread = Boolean(conversation.unread);
     conversation.archived = Boolean(conversation.archived);
     conversation.running = Boolean(conversation.running);
-    conversation.turns = conversation.turns.map((turn, index) => {
+    conversation.metrics = conversation.metrics || { ttft: "0.0s", tps: "0 token/s", totalTok: "0 tok", cache: "0%" };
+    conversation.turns = (Array.isArray(conversation.turns) ? conversation.turns : []).map((turn, index) => {
+      if (turn && turn.pending) return turn;
       const normalized = normalizeTurn(turn, index);
+      Object.assign(turn, normalized);
       if (normalized.files.length) normalized.turnFilesResolved = true;
-      return normalized;
+      return turn;
     });
     if (!conversation.files.length) {
       const fromTurns = conversation.turns.flatMap((turn) => turn.files);
@@ -1460,7 +1503,7 @@ function applyBootstrap(raw) {
   }
   const conversations = root.conversations || root.sessions;
   if (Array.isArray(conversations)) {
-    state.conversations = conversations.map(normalizeConversation);
+    mergeConversationList(conversations);
   }
   const models = extractModels(root.models || root.modelList || root.providers || (Array.isArray(root.models) ? root.models : null));
   if (Array.isArray(root.models) || Array.isArray(root.modelList) || Array.isArray(root.providers) || Array.isArray(models)) {
@@ -1522,7 +1565,7 @@ async function loadSessionsWhenReady(maxAttempts = 40) {
       const projects = Array.isArray(data?.projects) ? data.projects : null;
       if (sessions.length || data?.lastScanAt) {
         if (sessions.length) {
-          state.conversations = sessions.map(normalizeConversation);
+          mergeConversationList(sessions);
           if (projects) state.projects = projects.map(normalizeProject);
           ensureState();
           renderAll();
