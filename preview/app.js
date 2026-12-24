@@ -238,6 +238,7 @@ const STRINGS = {
   addImage: ["添加图片", "Add image"],
   imageAttached: ["已添加图片", "Image attached"],
   imageMessage: ["[图片]", "[Image]"],
+  imageReadFailed: ["无法读取图片内容，请重新拖入或粘贴", "Could not read the image. Please drop or paste it again."],
   authModeTitle: ["授权模式（.pi）", "Approval mode (.pi)"],
   authAlwaysDesc: ["自动执行所有工具与命令", "Run all tools and commands automatically"],
   authAskDesc: ["写入文件与执行命令前弹窗确认", "Confirm before writing files or running commands"],
@@ -541,6 +542,25 @@ function contentText(content) {
     if (typeof content.content === "string") return content.content;
   }
   return "";
+}
+
+function contentImages(content) {
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((part) => part && typeof part === "object" && part.type === "image")
+    .map((part, index) => {
+      let data = String(part.data || "").trim();
+      let mimeType = String(part.mimeType || part.mime_type || "").trim();
+      if (part.source && typeof part.source === "object") {
+        if (!data) data = String(part.source.data || "").trim();
+        if (!mimeType) mimeType = String(part.source.media_type || part.source.mediaType || "").trim();
+        if (part.source.type === "url" && part.source.url) {
+          return { name: `image-${index + 1}`, url: String(part.source.url) };
+        }
+      }
+      return data ? { name: `image-${index + 1}`, data, mimeType: mimeType || "image/png" } : null;
+    })
+    .filter(Boolean);
 }
 
 function normalizeLanguage(value) {
@@ -858,6 +878,195 @@ function normalizeFiles(input) {
   return input.map((item) => normalizeFile(item)).filter(Boolean);
 }
 
+const IMAGE_EXTENSION_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif"
+};
+
+function attachmentId(prefix = "a") {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function imageMimeForPath(value) {
+  const path = String(value || "").trim();
+  const dot = path.lastIndexOf(".");
+  if (dot < 0) return "";
+  return IMAGE_EXTENSION_MIME[path.slice(dot).toLowerCase()] || "";
+}
+
+function isImageMime(value) {
+  return /^image\//i.test(String(value || "").trim());
+}
+
+function isImageAttachment(attachment) {
+  if (!attachment) return false;
+  if (attachment.kind === "image") return true;
+  if (attachment.kind === "file" || attachment.kind === "folder") return false;
+  return isImageMime(attachment.mimeType || attachment.type) || Boolean(imageMimeForPath(attachment.name || attachment.path));
+}
+
+function isImageFile(file) {
+  return Boolean(file && (isImageMime(file.type) || imageMimeForPath(file.name)));
+}
+
+function attachmentNameFromPath(value) {
+  const path = String(value || "").trim();
+  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
+function stripDataUrl(value) {
+  const text = String(value || "");
+  const comma = text.indexOf(",");
+  return comma >= 0 ? text.slice(comma + 1) : text;
+}
+
+function parseDataUrl(value) {
+  const text = String(value || "").trim();
+  const match = /^data:([^;,]+)?(?:;[^,]*)?,(.*)$/is.exec(text);
+  if (!match) return null;
+  return {
+    mimeType: String(match[1] || "image/png").trim() || "image/png",
+    data: match[2] || ""
+  };
+}
+
+function attachmentDataUrl(attachment) {
+  if (!attachment) return "";
+  const url = String(attachment.url || attachment.previewUrl || "").trim();
+  if (/^(data:image\/|blob:|https?:\/\/)/i.test(url)) return url;
+  let data = String(attachment.data || attachment.base64 || "").trim();
+  if (data.startsWith("data:image/")) return data;
+  if (!data) return "";
+  data = stripDataUrl(data);
+  const mime = attachment.mimeType || attachment.type || "image/png";
+  return `data:${mime};base64,${data}`;
+}
+
+function normalizeImageAttachment(raw, index = 0) {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    return raw
+      ? {
+          id: attachmentId("img"),
+          kind: "image",
+          name: `image-${index + 1}`,
+          url: raw,
+          mimeType: "image/png",
+          type: "image/png"
+        }
+      : null;
+  }
+  let url = String(raw.url || raw.dataUrl || raw.previewUrl || raw.src || "").trim();
+  let data = String(raw.data || raw.base64 || "").trim();
+  let mimeType = String(raw.mimeType || raw.mime_type || raw.media_type || "").trim();
+  if (!mimeType && isImageMime(raw.type)) mimeType = String(raw.type);
+  if (url.startsWith("data:")) {
+    const parsed = parseDataUrl(url);
+    if (parsed) {
+      if (!mimeType) mimeType = parsed.mimeType;
+      if (!data) data = parsed.data;
+    }
+  }
+  if (!url && data) {
+    mimeType = mimeType || "image/png";
+    url = `data:${mimeType};base64,${stripDataUrl(data)}`;
+  }
+  if (!url) return null;
+  if (!mimeType) {
+    const parsed = parseDataUrl(url);
+    mimeType = parsed?.mimeType || "image/png";
+  }
+  return {
+    id: String(raw.id || attachmentId("img")),
+    kind: "image",
+    name: String(raw.name || raw.fileName || raw.filename || `image-${index + 1}`),
+    url,
+    data,
+    mimeType,
+    type: mimeType
+  };
+}
+
+function normalizePathAttachment(raw, index = 0) {
+  if (!raw) return null;
+  const path = String(raw.path || raw.filePath || raw.absolutePath || raw.name || "").trim();
+  if (!path) return null;
+  const kind = raw.kind === "folder" ? "folder" : "file";
+  return {
+    id: String(raw.id || attachmentId(kind === "folder" ? "f" : "p")),
+    kind,
+    name: String(raw.name || attachmentNameFromPath(path) || path),
+    path
+  };
+}
+
+function normalizeAttachment(raw, index = 0) {
+  if (!raw) return null;
+  if (typeof raw === "string") return normalizeImageAttachment(raw, index);
+  if (raw.kind === "folder" || raw.kind === "file") return normalizePathAttachment(raw, index);
+  if (raw.path && !raw.url && !raw.data) return normalizePathAttachment(raw, index);
+  return normalizeImageAttachment(raw, index);
+}
+
+function normalizeAttachments(rawAttachments = [], rawImages = []) {
+  const result = [];
+  const seen = new Set();
+  const push = (attachment) => {
+    if (!attachment) return;
+    const imageName = String(attachment.name || "");
+    const key = attachment.kind === "image"
+      ? (/^image-\d+$/i.test(imageName)
+          ? `image:${attachment.url || attachment.data || imageName}`
+          : `image:name:${imageName}`)
+      : `${attachment.kind}:${String(attachment.path || "").toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(attachment);
+  };
+  (Array.isArray(rawAttachments) ? rawAttachments : []).forEach((item, index) => push(normalizeAttachment(item, index)));
+  (Array.isArray(rawImages) ? rawImages : []).forEach((item, index) => push(normalizeImageAttachment(item, index)));
+  return result;
+}
+
+function isAttachmentPlaceholder(value) {
+  const text = String(value || "").trim();
+  return text === t("imageMessage") || text === "[图片]" || text === "[Image]" || text === "[image]";
+}
+
+function extractPathMentions(value) {
+  let text = String(value || "");
+  const attachments = [];
+  const add = (rawPath) => {
+    const path = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+    if (!path) return;
+    if (!attachments.some((item) => item.path.toLowerCase() === path.toLowerCase())) {
+      attachments.push({
+        id: attachmentId("p"),
+        kind: /[\\/]$/.test(String(rawPath || "")) ? "folder" : "file",
+        name: attachmentNameFromPath(path),
+        path
+      });
+    }
+  };
+  text = text.replace(/@"([^"\r\n]+)"/g, (_, path) => {
+    add(path);
+    return " ";
+  });
+  text = text.replace(/(^|[\s])@((?:[A-Za-z]:[\\/]|\\\\)[^\s"<>|?*]+)/g, (_, prefix, path) => {
+    add(path);
+    return prefix;
+  });
+  text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text, attachments };
+}
+
 function normalizeTools(input) {
   if (!Array.isArray(input)) return [];
   return input.map((tool, index) => {
@@ -896,20 +1105,37 @@ function normalizeTurn(raw = {}, index = 0) {
     ? raw.skills
     : Array.isArray(raw.selectedSkills) ? raw.selectedSkills : [];
   const extracted = extractInlineSkillBlocks(rawUser);
+  const pathExtraction = extractPathMentions(extracted.text);
+  const attachments = normalizeAttachments(raw.attachments, raw.images);
+  for (const attachment of pathExtraction.attachments) {
+    if (!attachments.some((item) => item.kind !== "image" && item.path.toLowerCase() === attachment.path.toLowerCase())) {
+      attachments.push(attachment);
+    }
+  }
+  const images = attachments
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ url: attachmentDataUrl(attachment), name: attachment.name }))
+    .filter((image) => image.url);
+  let rawAnchor = raw.anchor && !String(raw.anchor).includes("<skill ")
+    ? extractPathMentions(raw.anchor).text.trim()
+    : "";
+  if (isAttachmentPlaceholder(rawAnchor)) rawAnchor = "";
+  const anchorText = rawAnchor || pathExtraction.text || attachments[0]?.name || t("imageMessage");
   return {
     id: String(raw.id || `turn_${index + 1}`),
     entryId: raw.entryId || raw.entry_id || raw.userEntryId || raw.messageEntryId || "",
     assistantEntryId: raw.assistantEntryId || raw.assistant_entry_id || "",
-    anchor: raw.anchor && !String(raw.anchor).includes("<skill ") ? raw.anchor : (raw.title || `${t("task")} · ${String(extracted.text).slice(0, 32)}`),
+    anchor: rawAnchor || raw.title || `${t("task")} · ${String(anchorText).slice(0, 36)}`,
     duration: raw.duration || (raw.durationMs ? fmtDuration(raw.durationMs / 1000) : ""),
-    user: extracted.text,
+    user: pathExtraction.text,
     skills: [...new Set([...rawSkills, ...extracted.skills].map((skill) => String(skill || "").trim()).filter(Boolean))],
     thinking: raw.thinking || raw.reasoning || "",
     tools: normalizeTools(raw.tools || raw.toolCalls),
     reply,
     files: turnFiles,
     turnFilesResolved: Boolean(raw.turnFilesResolved) || turnFiles.length > 0,
-    images: Array.isArray(raw.images) ? raw.images : [],
+    attachments,
+    images,
     pending: Boolean(raw.pending)
   };
 }
@@ -928,7 +1154,7 @@ function normalizeConversation(raw = {}, index = 0) {
       const text = contentText(message.content ?? message.text ?? message.message);
       if (role === "user") {
         if (current) turns.push(current);
-        current = normalizeTurn({ user: text, reply: "", id: message.id }, turns.length);
+        current = normalizeTurn({ user: text, reply: "", id: message.id, images: contentImages(message.content) }, turns.length);
       } else if (role === "assistant") {
         if (!current) current = normalizeTurn({ user: "", reply: text, id: message.id }, turns.length);
         else current.reply = text;
@@ -2047,21 +2273,92 @@ function renderMarkdown(markdown) {
   return html;
 }
 
+function attachmentIconSvg(kind) {
+  if (kind === "folder") {
+    return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+  }
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`;
+}
+
+function messageAttachments(turn) {
+  const attachments = normalizeAttachments(turn?.attachments, turn?.images);
+  const parsed = extractPathMentions(turn?.user || "");
+  for (const attachment of parsed.attachments) {
+    if (!attachments.some((item) => item.kind !== "image" && item.path.toLowerCase() === attachment.path.toLowerCase())) {
+      attachments.push(attachment);
+    }
+  }
+  return attachments.filter((attachment) => attachment.kind === "image" || attachment.path);
+}
+
 function renderUserContent(turn) {
   const skills = Array.isArray(turn.skills)
     ? turn.skills.map((skill) => String(skill || "").trim()).filter(Boolean)
     : [];
+  const attachments = messageAttachments(turn);
+  const images = attachments.filter((attachment) => attachment.kind === "image");
+  const files = attachments.filter((attachment) => attachment.kind === "file" || attachment.kind === "folder");
+  const rawText = extractPathMentions(turn.user || "").text;
+  const text = attachments.length
+    ? (isAttachmentPlaceholder(rawText) || rawText === attachments[0]?.name ? "" : rawText)
+    : rawText;
   let html = skills.length
     ? `<div class="msg-skills">${skills.map((skill) => `<span class="msg-skill-chip">✦ ${escapeHtml(skill)}</span>`).join("")}</div>`
     : "";
-  html += escapeHtml(turn.user || "").replace(/\n/g, "<br>");
-  if (Array.isArray(turn.images) && turn.images.length) {
-    html += `<div class="msg-images">${turn.images.map((image) => {
-      const url = typeof image === "string" ? image : image.url || "";
-      return url ? `<img src="${escapeAttr(url)}" alt="" />` : "";
+  if (images.length) {
+    html += `<div class="msg-images">${images.map((image, index) => {
+      const url = attachmentDataUrl(image);
+      if (!url) return "";
+      return `<button class="msg-image-btn" type="button" data-image-index="${index}" data-full-src="${escapeAttr(url)}" aria-label="${escapeAttr(image.name || t("imageMessage"))}"><img src="${escapeAttr(url)}" alt="${escapeAttr(image.name || "")}" loading="lazy" /></button>`;
     }).join("")}</div>`;
   }
+  if (files.length) {
+    html += `<div class="msg-attachments">${files.map((attachment) => {
+      const path = String(attachment.path || "");
+      return `<button class="msg-attachment-chip ${attachment.kind === "folder" ? "is-folder" : "is-file"}" type="button" data-path="${escapeAttr(path)}" title="${escapeAttr(path || attachment.name)}">${attachmentIconSvg(attachment.kind)}<span class="msg-attachment-name">${escapeHtml(attachment.name || attachmentNameFromPath(path))}</span></button>`;
+    }).join("")}</div>`;
+  }
+  if (text.trim()) {
+    html += `<div class="msg-user-text">${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
+  } else if (!attachments.length && isAttachmentPlaceholder(rawText)) {
+    html += `<div class="msg-user-text msg-user-placeholder">${escapeHtml(rawText)}</div>`;
+  }
   return html;
+}
+
+function openImageLightbox(url) {
+  if (!url) return;
+  let overlay = document.getElementById("imageLightbox");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "imageLightbox";
+    overlay.className = "image-lightbox";
+    overlay.hidden = true;
+    overlay.addEventListener("click", () => {
+      overlay.hidden = true;
+      document.body.classList.remove("image-lightbox-open");
+    });
+    document.body.appendChild(overlay);
+  }
+  overlay.innerHTML = `<img src="${escapeAttr(url)}" alt="" />`;
+  overlay.hidden = false;
+  document.body.classList.add("image-lightbox-open");
+}
+
+function bindUserAttachmentActions(section) {
+  section.querySelectorAll(".msg-image-btn").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      openImageLightbox(button.dataset.fullSrc || button.querySelector("img")?.src || "");
+    };
+  });
+  section.querySelectorAll(".msg-attachment-chip[data-path]").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      const path = button.dataset.path || "";
+      if (path) void runFileLocationAction("reveal", path);
+    };
+  });
 }
 
 function filesSummaryHtml(files, turnId = "") {
@@ -2321,7 +2618,8 @@ function renderMessages() {
     dot.className = `node-dot${index === totalTurns - 1 ? " active" : ""}`;
     dot.onmouseenter = () => {
       const rect = dot.getBoundingClientRect();
-      const userText = String(turn.user || turn.anchor || "").replace(/\s+/g, " ").trim();
+      const attachmentSummary = messageAttachments(turn).map((attachment) => attachment.name).filter(Boolean).join(" · ");
+      const userText = String(turn.user || attachmentSummary || turn.anchor || "").replace(/\s+/g, " ").trim();
       const replyPlain = String(turn.reply || "").replace(/[#*`>_~[\]()]/g, " ").replace(/\s+/g, " ").trim();
       const counter = state.language === "en" ? `${index + 1} of ${totalTurns}` : `${index + 1} / ${totalTurns}`;
       const timeText = turn.time || turn.timestampLabel || turn.duration || "";
@@ -2366,7 +2664,7 @@ function renderMessages() {
     const reply = turn.pending && !turn.reply ? `<p style="color:var(--muted)">${t("running")}</p>` : renderMarkdown(turn.reply || "");
     section.innerHTML = `
       <div class="turn-anchor">
-        <span class="turn-anchor-title">${escapeHtml(turn.anchor || t("taskAnchor", { title: String(turn.user || "").slice(0, 32) }))}</span>
+        <span class="turn-anchor-title">${escapeHtml(turn.anchor || t("taskAnchor", { title: String(turn.user || messageAttachments(turn)[0]?.name || t("imageMessage")).slice(0, 36) }))}</span>
         <span class="turn-duration">${escapeHtml(turn.duration || "")}</span>
       </div>
       <div class="msg-user">${renderUserContent(turn)}</div>
@@ -2418,6 +2716,7 @@ function renderMessages() {
       };
     });
     bindFilesChangedCard(section, turn, conversation);
+    bindUserAttachmentActions(section);
     section.addEventListener("contextmenu", (event) => {
       if (event.target.closest(".files-changed-card, a[href^='http://'], a[href^='https://']")) return;
       const filePath = extractPathAtPoint(event.clientX, event.clientY, event.target);
@@ -2555,6 +2854,20 @@ function openReview(conversation, files, path, turnId = null, turnUser = "") {
 /* Rendering: queue, composer popovers                                        */
 /* -------------------------------------------------------------------------- */
 
+function queueItemLabel(item) {
+  const text = String(item?.text || "").trim();
+  if (text) return text;
+  const attachments = Array.isArray(item?.attachments) ? item.attachments : [];
+  const fileNames = attachments
+    .filter((attachment) => attachment?.kind === "file" || attachment?.kind === "folder")
+    .map((attachment) => String(attachment?.name || "").trim())
+    .filter(Boolean);
+  if (fileNames.length) return fileNames.join(" · ");
+  const imageCount = attachments.filter((attachment) => isImageAttachment(attachment)).length;
+  if (imageCount > 1) return `${t("imageMessage")} ×${imageCount}`;
+  return t("imageMessage");
+}
+
 function renderQueue() {
   const bar = $("queueBar");
   const conversation = activeConv();
@@ -2570,7 +2883,7 @@ function renderQueue() {
     const badge = item.kind === "steer" ? t("steerBadge") : t("queuedBadge", { number: displayIndex + 1 });
     row.innerHTML = `
       <span class="queue-badge">${badge}</span>
-      <span class="queue-text">${(item.skills || []).length ? `<span style="color:var(--accent)">${(item.skills || []).map((s) => `✦ ${escapeHtml(s)}`).join(" ")}</span> ` : ""}${escapeHtml(item.text)}</span>
+      <span class="queue-text">${(item.skills || []).length ? `<span style="color:var(--accent)">${(item.skills || []).map((s) => `✦ ${escapeHtml(s)}`).join(" ")}</span> ` : ""}${escapeHtml(queueItemLabel(item))}</span>
       <span class="queue-actions">
         ${item.kind === "steer" ? "" : `<button class="queue-btn steer" type="button" data-qact="steer" data-tt-key="queueSteer">${t("queueSteer")}</button>`}
         <button class="queue-btn" type="button" data-qact="edit" data-tt-key="queueEdit">${t("queueEdit")}</button>
@@ -2666,7 +2979,9 @@ async function editQueueItem(itemId) {
   const next = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
   replaceConversationQueue(conversation, next);
   $("composerInput").value = item.text;
+  state.attachments = Array.isArray(item.attachments) ? [...item.attachments] : [];
   state.selectedSkills = Array.isArray(item.skills) ? [...item.skills] : [];
+  renderAttachments();
   renderSkills();
   $("composerInput").focus();
   if (!state.backendOnline || !conversation.running) return;
@@ -4974,17 +5289,53 @@ function currentThinkingLevel() {
 }
 
 function attachmentImages(attachments = []) {
-  return attachments.map((attachment) => {
+  return (attachments || [])
+    .filter((attachment) => isImageAttachment(attachment))
+    .map((attachment) => {
+      let data = String(attachment.data || attachment.base64 || "");
+      if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = attachment.url;
+      return {
+        type: "image",
+        data: stripDataUrl(data),
+        mimeType: attachment.mimeType || attachment.type || imageMimeForPath(attachment.name) || "image/png"
+      };
+    })
+    .filter((image) => image.data);
+}
+
+function readBlobAsDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error || new Error("FileReader failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function ensureAttachmentData(attachments = []) {
+  await Promise.all((attachments || []).filter((attachment) => isImageAttachment(attachment)).map(async (attachment) => {
+    if (attachment.ready) {
+      try { await attachment.ready; } catch { /* fall through to the blob fallback */ }
+    }
     let data = String(attachment.data || attachment.base64 || "");
-    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = attachment.url;
-    const comma = data.indexOf(",");
-    if (comma >= 0) data = data.slice(comma + 1);
-    return {
-      type: "image",
-      data,
-      mimeType: attachment.mimeType || attachment.type || "image/png"
-    };
-  }).filter((image) => image.data);
+    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = parseDataUrl(attachment.url)?.data || "";
+    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("blob:")) {
+      try {
+        const blob = await fetch(attachment.url).then((response) => response.blob());
+        const dataUrl = await readBlobAsDataUrl(blob);
+        const parsed = parseDataUrl(dataUrl);
+        if (parsed) {
+          data = parsed.data;
+          attachment.mimeType = attachment.mimeType || parsed.mimeType;
+          attachment.type = attachment.type || parsed.mimeType;
+        }
+      } catch {
+        // The send path reports the missing image through its normal error state.
+      }
+    }
+    attachment.data = stripDataUrl(data);
+  }));
+  return attachments;
 }
 
 function canonicalSkillCommandName(skillId) {
@@ -5364,15 +5715,26 @@ function rememberDeliveredQueueItem(conversation, item) {
   }
 }
 
-function takeDeliveredQueueItem(conversation, text) {
+function takeDeliveredQueueItem(conversation, text, hasImages = false) {
   if (!conversation) return null;
   const now = Date.now();
   conversation.deliveredQueueItems = (conversation.deliveredQueueItems || [])
     .filter((item) => now - (item.deliveredAt || now) < 120000);
-  const index = conversation.deliveredQueueItems.findIndex((item) => queueTextMatches(item, text));
+  const carriesImages = (item) => hasImages && (item?.attachments || []).some((attachment) => isImageAttachment(attachment));
+  const carriesPathRefs = (item, incoming) => {
+    const paths = (item?.attachments || [])
+      .filter((attachment) => attachment?.kind === "file" || attachment?.kind === "folder")
+      .map((attachment) => String(attachment.path || "").trim())
+      .filter(Boolean);
+    return paths.length > 0 && paths.every((filePath) => incoming.includes(filePath));
+  };
+  const index = conversation.deliveredQueueItems.findIndex((item) =>
+    queueTextMatches(item, text) || carriesPathRefs(item, String(text || "")) || (!normalizeQueueText(text) && carriesImages(item))
+  );
   if (index >= 0) return conversation.deliveredQueueItems.splice(index, 1)[0];
   const queueIndex = state.queue.findIndex((item) =>
-    item.conversationId === conversation.id && queueTextMatches(item, text)
+    item.conversationId === conversation.id
+      && (queueTextMatches(item, text) || carriesPathRefs(item, String(text || "")) || (!normalizeQueueText(text) && carriesImages(item)))
   );
   if (queueIndex >= 0) return state.queue.splice(queueIndex, 1)[0];
   return null;
@@ -5381,19 +5743,20 @@ function takeDeliveredQueueItem(conversation, text) {
 function handleUserMessageStart(conversation, message) {
   if (!conversation) return;
   const rawText = contentText(message?.content);
+  const rawImages = contentImages(message?.content);
   const run = activeRuns.get(conversation.id) || null;
   if (!run) return;
   if (!run.userPromptSeen) {
     run.userPromptSeen = true;
     const target = runTargetFor(conversation);
-    if (target && rawText && (!target.turn.user || target.turn.user === t("imageMessage"))) {
+    if (target && rawText && !isAttachmentPlaceholder(rawText) && (!target.turn.user || target.turn.user === t("imageMessage"))) {
       target.turn.user = rawText;
     }
     return;
   }
-  const delivered = takeDeliveredQueueItem(conversation, rawText);
+  const delivered = takeDeliveredQueueItem(conversation, rawText, rawImages.length > 0);
   const text = String(delivered?.text || rawText || "").trim();
-  if (!text) return;
+  if (!text && !(delivered?.attachments || []).length) return;
   const previous = runTargetFor(conversation)?.turn;
   if (previous) {
     previous.pending = false;
@@ -5902,8 +6265,9 @@ function fallbackSummaryTitle(firstTurn) {
     .trim();
   const user = clean(firstTurn?.user);
   const reply = clean(firstTurn?.reply);
+  const attachmentName = messageAttachments(firstTurn)[0]?.name || "";
   const meaningfulUser = user && !/^[0-9\s.,，。!！?？]+$/.test(user) ? user : "";
-  const source = meaningfulUser || reply || user || t("newChat");
+  const source = meaningfulUser || attachmentName || reply || user || t("newChat");
   return source.length > 28 ? `${source.slice(0, 28)}…` : source;
 }
 
@@ -6338,11 +6702,17 @@ function turnIsSettling(conversation, turn) {
 }
 
 function createTurnRecord(text, attachments = [], skills = []) {
+  const attachmentList = normalizeAttachments(attachments);
+  const images = attachmentList
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ url: attachmentDataUrl(attachment), name: attachment.name }))
+    .filter((image) => image.url);
+  const anchorTitle = String(text || attachmentList[0]?.name || t("imageMessage")).slice(0, 36);
   return {
     id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     entryId: "",
     assistantEntryId: "",
-    anchor: t("taskAnchor", { title: String(text || t("imageMessage")).slice(0, 36) }),
+    anchor: t("taskAnchor", { title: anchorTitle }),
     duration: t("running"),
     user: text,
     skills: [...new Set((skills || []).map((skill) => String(skill || "").trim()).filter(Boolean))],
@@ -6351,7 +6721,8 @@ function createTurnRecord(text, attachments = [], skills = []) {
     reply: "",
     files: [],
     turnFilesResolved: !state.backendOnline,
-    images: (attachments || []).map((attachment) => ({ url: attachment.url, name: attachment.name })),
+    attachments: attachmentList,
+    images,
     pending: true
   };
 }
@@ -6647,9 +7018,10 @@ async function stopConversation(conversation) {
   }
 }
 
-function handleSend() {
-  const conversation = activeConv();
+async function handleSend() {
   const input = $("composerInput");
+  await waitPendingAttachmentTasks();
+  const conversation = activeConv();
   const text = input.value.trim();
   const attachments = state.attachments.slice();
   const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
@@ -6666,34 +7038,37 @@ function handleSend() {
   renderAttachments();
   $("slashPopover").hidden = true;
   $("atPopover").hidden = true;
-  const finalText = text || t("imageMessage");
+  await ensureAttachmentData(attachments);
+  const finalText = text;
   if (running) {
     void queueFollowUp(conversation, finalText, attachments, skills);
   } else {
     const preBaseline = captureTurnDiffBaseline(conversation);
     dispatchTurn(conversation, finalText, attachments, skills, preBaseline);
   }
-  setRunningUI(running);
+  setRunningUI(true);
 }
 
 async function steerComposer() {
-  const conversation = activeConv();
   const input = $("composerInput");
+  await waitPendingAttachmentTasks();
+  const conversation = activeConv();
   const text = input.value.trim();
+  const attachments = state.attachments.slice();
   const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
-  if (!text) return;
+  if (!text && !attachments.length) return;
   const running = Boolean(conversation?.running || activeRuns.get(conversation?.id));
   if (!running) {
-    handleSend();
+    void handleSend();
     return;
   }
-  const attachments = state.attachments.slice();
   input.value = "";
   input.style.height = "";
   state.attachments = [];
   state.selectedSkills = [];
   renderSkills();
   renderAttachments();
+  await ensureAttachmentData(attachments);
   if (!state.backendOnline) {
     conversation.runToken = (conversation.runToken || 0) + 1;
     conversation.running = false;
@@ -6702,7 +7077,7 @@ async function steerComposer() {
       last.pending = false;
       if (!last.reply) last.reply = t("interrupted");
     }
-    dispatchTurn(conversation, text || t("imageMessage"), attachments, skills);
+    dispatchTurn(conversation, text, attachments, skills);
     renderAll();
     showToast(t("steered"), "success", 1400);
     return;
@@ -6755,13 +7130,16 @@ function renderAttachments() {
   const fileSvg = `<svg class="icon" style="width:14px;height:14px;flex-shrink:0;color:var(--muted)" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`;
   state.attachments.forEach((attachment) => {
     const chip = document.createElement("div");
-    chip.className = "attachment-chip";
+    chip.className = `attachment-chip${attachment.kind === "image" ? " attachment-chip-image" : ""}`;
     if (attachment.path) chip.title = attachment.path;
+    const imageUrl = attachment.kind === "image" ? (attachment.url || attachmentDataUrl(attachment)) : "";
     const lead = attachment.kind === "folder"
       ? folderSvg
       : attachment.kind === "file"
         ? fileSvg
-        : `<img src="${escapeAttr(attachment.url)}" alt="" />`;
+        : imageUrl
+          ? `<img src="${escapeAttr(imageUrl)}" alt="" />`
+          : fileSvg;
     chip.innerHTML = `${lead}<span class="attachment-name">${escapeHtml(attachment.name)}</span><button class="attachment-remove" type="button" data-tt-key="remove" aria-label="remove">×</button>`;
     chip.querySelector("button").onclick = () => {
       state.attachments = state.attachments.filter((item) => item.id !== attachment.id);
@@ -6793,27 +7171,173 @@ function addPathAttachments(entries) {
   if (added) renderAttachments();
 }
 
+const pendingAttachmentTasks = new Set();
+
+function trackAttachmentTask(task) {
+  const promise = Promise.resolve(task).catch(() => false).finally(() => pendingAttachmentTasks.delete(promise));
+  pendingAttachmentTasks.add(promise);
+  return promise;
+}
+
+async function waitPendingAttachmentTasks() {
+  while (pendingAttachmentTasks.size) {
+    await Promise.allSettled([...pendingAttachmentTasks]);
+  }
+}
+
+function addImageDataUrl(dataUrl, name = "") {
+  const parsed = parseDataUrl(dataUrl);
+  if (!parsed || !isImageMime(parsed.mimeType) || !parsed.data) return false;
+  const resolvedName = String(name || `image-${Date.now()}.png`).trim();
+  if (state.attachments.some((attachment) => attachment.kind === "image" && attachment.data && attachment.data === parsed.data)) {
+    return true;
+  }
+  state.attachments.push({
+    id: attachmentId("img"),
+    kind: "image",
+    name: resolvedName,
+    type: parsed.mimeType,
+    mimeType: parsed.mimeType,
+    data: parsed.data,
+    url: dataUrl,
+    ready: Promise.resolve()
+  });
+  renderAttachments();
+  showToast(t("imageAttached"), "info", 1200);
+  return true;
+}
+
+async function addImageFromPath(path, name = "") {
+  const filePath = String(path || "").trim();
+  if (!filePath) return false;
+  try {
+    const data = await API.request("/api/files/image", {
+      method: "POST",
+      timeout: 20000,
+      body: { path: filePath }
+    });
+    const dataUrl = String(data?.dataUrl || data?.data || "");
+    if (!dataUrl) throw new Error("empty image response");
+    return addImageDataUrl(dataUrl, data?.name || name || attachmentNameFromPath(filePath));
+  } catch {
+    return false;
+  }
+}
+
+async function addImageFromUrl(url, name = "") {
+  const source = String(url || "").trim();
+  if (!/^https?:\/\//i.test(source)) return false;
+  try {
+    const data = await API.request("/api/files/image", {
+      method: "POST",
+      timeout: 20000,
+      body: { url: source }
+    });
+    const dataUrl = String(data?.dataUrl || data?.data || "");
+    if (!dataUrl) throw new Error("empty image response");
+    return addImageDataUrl(dataUrl, data?.name || name || attachmentNameFromPath(source));
+  } catch {
+    return false;
+  }
+}
+
+function extractHtmlImageSources(html) {
+  const source = String(html || "").trim();
+  if (!source) return [];
+  const values = [];
+  const add = (value) => {
+    const text = String(value || "").trim();
+    if (!text) return;
+    if (!values.some((item) => item === text)) values.push(text);
+  };
+  try {
+    const doc = new DOMParser().parseFromString(source, "text/html");
+    doc.querySelectorAll("img[src]").forEach((image) => add(image.getAttribute("src")));
+  } catch {
+    // Fall back to the regex below for older embedded runtimes.
+  }
+  if (!values.length) {
+    const regex = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+    let match;
+    while ((match = regex.exec(source))) add(match[1] || match[2] || match[3] || "");
+  }
+  return values;
+}
+
+function fileUrlToPath(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "file:") return "";
+    let filePath = decodeURIComponent(url.pathname || "");
+    const host = decodeURIComponent(url.hostname || "");
+    if (host) return `\\\\${host}${filePath.replace(/\//g, "\\")}`;
+    if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
+    return filePath.replace(/\//g, "\\");
+  } catch {
+    return "";
+  }
+}
+
 function addImageFiles(files) {
-  const images = Array.from(files || []).filter((file) => file.type?.startsWith("image/"));
+  const images = Array.from(files || []).filter((file) => isImageFile(file));
   if (!images.length) return;
   for (const file of images) {
+    const mimeType = isImageMime(file.type) ? file.type : imageMimeForPath(file.name) || "image/png";
     const attachment = {
-      id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      name: file.name || "image",
-      type: file.type,
-      mimeType: file.type || "image/png",
+      id: attachmentId("img"),
+      kind: "image",
+      name: file.name || `image-${Date.now()}.png`,
+      type: mimeType,
+      mimeType,
       data: "",
       url: URL.createObjectURL(file)
     };
     state.attachments.push(attachment);
-    const reader = new FileReader();
-    reader.onload = () => {
-      attachment.data = typeof reader.result === "string" ? reader.result : "";
-    };
-    reader.readAsDataURL(file);
+    attachment.ready = new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const parsed = parseDataUrl(reader.result);
+        if (parsed) {
+          attachment.data = parsed.data;
+          attachment.mimeType = attachment.mimeType || parsed.mimeType;
+        }
+        resolve();
+      };
+      reader.onerror = () => resolve();
+      reader.readAsDataURL(file);
+    });
   }
   renderAttachments();
   showToast(t("imageAttached"), "info", 1200);
+}
+
+async function addImageSources(sources, options = {}) {
+  let added = false;
+  for (const source of sources || []) {
+    const value = typeof source === "string" ? source : String(source?.url || "");
+    if (!value) continue;
+    if (/^data:image\//i.test(value)) {
+      if (addImageDataUrl(value, source?.name || "")) added = true;
+      continue;
+    }
+    if (/^file:/i.test(value)) {
+      const filePath = fileUrlToPath(value);
+      if (!filePath) continue;
+      const name = source?.name || attachmentNameFromPath(filePath);
+      if (await addImageFromPath(filePath, name)) {
+        added = true;
+      } else {
+        addPathAttachments([{ kind: "file", name, path: filePath }]);
+        added = true;
+      }
+      continue;
+    }
+    if (/^https?:\/\//i.test(value)) {
+      if (await addImageFromUrl(value, source?.name || attachmentNameFromPath(value))) added = true;
+    }
+  }
+  if (!added && options.showFailure) showToast(t("imageReadFailed"), "danger", 2400);
+  return added;
 }
 
 function looksLikeAbsoluteDroppedPath(value) {
@@ -6832,14 +7356,8 @@ function droppedPathCandidates(dt) {
   for (const line of String(dt.getData("text/uri-list") || "").split(/\r?\n/)) {
     const value = line.trim();
     if (!/^file:/i.test(value)) continue;
-    try {
-      const url = new URL(value);
-      let filePath = decodeURIComponent(url.pathname || "");
-      if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
-      add(filePath.replace(/\//g, "\\"));
-    } catch {
-      // Ignore malformed uri-list entries; the plain path usually follows.
-    }
+    const filePath = fileUrlToPath(value);
+    if (filePath) add(filePath);
   }
   return candidates;
 }
@@ -7398,16 +7916,26 @@ function bindEvents() {
     }
   });
   const handleImagePaste = (event) => {
-    const fromItems = Array.from(event.clipboardData?.items || [])
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const fromItems = Array.from(clipboard.items || [])
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter(Boolean);
-    const fromFiles = Array.from(event.clipboardData?.files || [])
+    const fromFiles = Array.from(clipboard.files || [])
       .filter((file) => file.type?.startsWith("image/"));
     const files = fromItems.length ? fromItems : fromFiles;
+    const htmlSources = extractHtmlImageSources(clipboard.getData("text/html") || "");
+    const plain = clipboard.getData("text/plain") || "";
+    const placeholderOnly = !files.length && !htmlSources.length && isAttachmentPlaceholder(plain);
+    if (!files.length && !htmlSources.length && !placeholderOnly) return;
+    event.preventDefault();
     if (files.length) {
-      event.preventDefault();
       addImageFiles(files);
+    } else if (htmlSources.length) {
+      trackAttachmentTask(addImageSources(htmlSources, { showFailure: true }));
+    } else if (placeholderOnly) {
+      showToast(t("imageReadFailed"), "danger", 2400);
     }
   };
   composer.addEventListener("paste", handleImagePaste);
@@ -7446,6 +7974,23 @@ function bindEvents() {
 
     const imageFiles = [];
     const pathEntries = [];
+    const imageSources = [];
+    const htmlSources = extractHtmlImageSources(dt.getData("text/html") || "");
+    for (const source of htmlSources) {
+      if (/^(data:image\/|file:|https?:\/\/)/i.test(source)) imageSources.push(source);
+    }
+    const uriEntries = String(dt.getData("text/uri-list") || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+    for (const entry of uriEntries) {
+      if (/^file:/i.test(entry)) {
+        const filePath = fileUrlToPath(entry);
+        if (filePath && imageMimeForPath(filePath)) imageSources.push(entry);
+      } else if (/^https?:\/\//i.test(entry) && /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)(?:[?#].*)?$/i.test(entry)) {
+        imageSources.push(entry);
+      }
+    }
     const absolutePaths = droppedPathCandidates(dt);
     const items = Array.from(dt.items || []);
     if (items.length) {
@@ -7461,7 +8006,7 @@ function bindEvents() {
           if (dirPath) pathEntries.push({ kind: "folder", name: entry.name || dirPath, path: dirPath });
           continue;
         }
-        if (file && file.type && file.type.startsWith("image/")) {
+        if (file && isImageFile(file)) {
           imageFiles.push(file);
         } else if (file) {
           pathEntries.push({
@@ -7473,7 +8018,7 @@ function bindEvents() {
       }
     } else {
       for (const [index, file] of Array.from(dt.files || []).entries()) {
-        if (file.type && file.type.startsWith("image/")) imageFiles.push(file);
+        if (isImageFile(file)) imageFiles.push(file);
         else {
           pathEntries.push({
             kind: "file",
@@ -7484,7 +8029,30 @@ function bindEvents() {
       }
     }
 
-    if (!imageFiles.length && !pathEntries.length) {
+    if (imageFiles.length && imageSources.length) {
+      const imageFileNames = new Set(imageFiles.map((file) => String(file.name || "").toLowerCase()).filter(Boolean));
+      for (let index = imageSources.length - 1; index >= 0; index--) {
+        if (!/^file:/i.test(imageSources[index])) continue;
+        if (imageFileNames.has(attachmentNameFromPath(fileUrlToPath(imageSources[index])).toLowerCase())) {
+          imageSources.splice(index, 1);
+        }
+      }
+    }
+
+    const imagePathKeys = new Set(
+      imageSources
+        .filter((source) => /^file:/i.test(source))
+        .map((source) => fileUrlToPath(source).toLowerCase())
+        .filter(Boolean)
+    );
+    if (imagePathKeys.size) {
+      for (let index = pathEntries.length - 1; index >= 0; index--) {
+        if (imagePathKeys.has(String(pathEntries[index].path || "").toLowerCase())) pathEntries.splice(index, 1);
+      }
+    }
+
+    const plain = String(dt.getData("text/plain") || "").trim();
+    if (!imageFiles.length && !imageSources.length && !pathEntries.length) {
       const plain = absolutePaths[0] || "";
       if (plain && looksLikeAbsoluteDroppedPath(plain)) {
         pathEntries.push({ kind: "folder", name: plain.split(/[\\/]/).filter(Boolean).pop() || plain, path: plain });
@@ -7492,7 +8060,11 @@ function bindEvents() {
     }
 
     if (imageFiles.length) addImageFiles(imageFiles);
+    if (imageSources.length) trackAttachmentTask(addImageSources(imageSources, { showFailure: true }));
     if (pathEntries.length) addPathAttachments(pathEntries);
+    if (!imageFiles.length && !imageSources.length && !pathEntries.length && isAttachmentPlaceholder(plain)) {
+      showToast(t("imageReadFailed"), "danger", 2400);
+    }
     composer.focus();
   };
   for (const el of dropTargets) {

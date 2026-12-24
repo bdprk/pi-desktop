@@ -499,6 +499,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/projects/open", s.handleProjectOpen)
 	mux.HandleFunc("POST /api/files/reveal", s.handleFileReveal)
 	mux.HandleFunc("POST /api/files/open", s.handleFileOpen)
+	mux.HandleFunc("POST /api/files/image", s.handleFileImage)
 	mux.HandleFunc("POST /api/dialog/folder", s.handleFolderDialog)
 
 	mux.HandleFunc("GET /api/models", s.handleModels)
@@ -1107,7 +1108,7 @@ func loadSessionDetail(filePath string) (loadedSessionDetail, error) {
 				Tools:    []sessionToolCall{},
 				Reply:    "",
 				Files:    []session.ChangedFile{},
-				Images:   []map[string]any{},
+				Images:   messageImages(entry.Message.Content),
 				Pending:  false,
 			}
 			haveTurn = true
@@ -1237,6 +1238,8 @@ const (
 	maxSessionDetailThinkingRunes = 20000
 	maxSessionDetailAnchorRunes   = 4000
 	maxSessionDetailToolArgBytes  = 8000
+	maxSessionDetailImages        = 8
+	maxSessionDetailImageURLLen   = 8 * 1024 * 1024
 )
 
 func truncateSessionDetailTurns(turns []sessionDetailTurn) []sessionDetailTurn {
@@ -1246,6 +1249,19 @@ func truncateSessionDetailTurns(turns []sessionDetailTurn) []sessionDetailTurn {
 		turn.Thinking = truncateString(turn.Thinking, maxSessionDetailThinkingRunes)
 		turn.Anchor = truncateString(turn.Anchor, maxSessionDetailAnchorRunes)
 		turn.User = truncateString(turn.User, maxSessionDetailReplyRunes)
+		if len(turn.Images) > maxSessionDetailImages {
+			turn.Images = turn.Images[:maxSessionDetailImages]
+		}
+		if len(turn.Images) > 0 {
+			images := make([]map[string]any, 0, len(turn.Images))
+			for _, image := range turn.Images {
+				if rawURL, _ := image["url"].(string); len(rawURL) > maxSessionDetailImageURLLen {
+					continue
+				}
+				images = append(images, image)
+			}
+			turn.Images = images
+		}
 		if len(turn.Tools) > 0 {
 			tools := make([]sessionToolCall, len(turn.Tools))
 			copy(tools, turn.Tools)
@@ -2216,7 +2232,7 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	message := req.messageText()
-	if strings.TrimSpace(message) == "" {
+	if strings.TrimSpace(message) == "" && len(req.Images) == 0 {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
@@ -2263,7 +2279,11 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(req.Session) == "" &&
 		req.sessionPath() == ""
 	if behavior == "" && newConversation && strings.TrimSpace(info.SessionID) != "" {
-		s.maybeGenerateTitle(info.SessionID, message, "")
+		titleSeed := message
+		if strings.TrimSpace(titleSeed) == "" && len(req.Images) > 0 {
+			titleSeed = "用户发送了一张图片"
+		}
+		s.maybeGenerateTitle(info.SessionID, titleSeed, "")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
@@ -2282,7 +2302,7 @@ func (s *Server) handleChatFollowUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	message := req.messageText()
-	if strings.TrimSpace(message) == "" {
+	if strings.TrimSpace(message) == "" && len(req.Images) == 0 {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
@@ -2328,7 +2348,7 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	message := req.messageText()
-	if strings.TrimSpace(message) == "" {
+	if strings.TrimSpace(message) == "" && len(req.Images) == 0 {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
