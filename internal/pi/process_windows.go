@@ -1,6 +1,10 @@
 package pi
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"syscall"
@@ -20,8 +24,14 @@ func KillProcessTree(cmd *exec.Cmd) error {
 		HideWindow:    true,
 		CreationFlags: createNoWindow,
 	}
-	if err := killer.Run(); err == nil {
-		return nil
+	var stderr bytes.Buffer
+	killer.Stderr = &stderr
+	if err := killer.Run(); err != nil {
+		killErr := cmd.Process.Kill()
+		const errorInvalidParameter syscall.Errno = 87
+		if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) && !errors.Is(killErr, syscall.EINVAL) && !errors.Is(killErr, errorInvalidParameter) && !errors.Is(killErr, syscall.ERROR_ACCESS_DENIED) {
+			return fmt.Errorf("taskkill pid %d: %w (%s); kill fallback: %w", cmd.Process.Pid, err, bytes.TrimSpace(stderr.Bytes()), killErr)
+		}
 	}
-	return cmd.Process.Kill()
+	return nil
 }
