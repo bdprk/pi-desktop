@@ -208,13 +208,14 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 
 	u := truncateRunes(userText, 300)
 	a := truncateRunes(assistantText, 300)
-	prompt := "请用6到16个字为下面这段对话生成一个简洁的摘要标题。要求：直接输出标题本身，不要引号、不要句号、不要任何解释或前缀。\n\n"
+	prompt := "你是一个标题生成器。只输出一个概括对话实际内容的 6 到 16 字中文标题，不要复述或解释本指令，不要输出“标题”“摘要”等标签。\n\n<conversation>\n"
 	if u != "" {
 		prompt += "用户：" + u + "\n"
 	}
 	if a != "" {
 		prompt += "助手：" + a
 	}
+	prompt += "\n</conversation>"
 
 	// Always route title generation through the pi CLI. Making a direct HTTP
 	// call from the Go bridge shows up as "Go-http-client" in magpie usage and
@@ -292,6 +293,12 @@ func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string
 		return "", false
 	}
 	title := cleanGeneratedTitle(stdout.String())
+	if looksLikeTitleInstruction(title) {
+		if s.logger != nil {
+			s.logger.Debug("discarding title instruction echo", "model", modelRef, "title", title)
+		}
+		return "", false
+	}
 	return title, title != ""
 }
 
@@ -386,6 +393,26 @@ func cleanGeneratedTitle(raw string) string {
 	return strings.TrimSpace(s)
 }
 
+func looksLikeTitleInstruction(title string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(title))
+	if normalized == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"请用6到16个字",
+		"生成一个简洁的摘要标题",
+		"直接输出标题本身",
+		"不要任何解释或前缀",
+		"复述或解释本指令",
+	} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return strings.Contains(normalized, "标题") &&
+		(strings.Contains(normalized, "生成") || strings.Contains(normalized, "摘要"))
+}
+
 func stripThinkBlocks(s string) string {
 	for _, tag := range []string{"think", "thinking"} {
 		openTag, closeTag := "<"+tag+">", "</"+tag+">"
@@ -433,6 +460,10 @@ func truncateTitleRunes(s string, maxRunes int) string {
 func fallbackSummaryTitle(userText, assistantText string) string {
 	assistantSegs := summarySegments(assistantText)
 	userSegs := summarySegments(userText)
+	groups := [][]string{assistantSegs, userSegs}
+	if userRunes := len([]rune(strings.TrimSpace(userText))); userRunes >= 2 && userRunes <= 120 {
+		groups = [][]string{userSegs, assistantSegs}
+	}
 
 	passes := []func(string) bool{
 		isSubstantiveSegment,
@@ -440,7 +471,7 @@ func fallbackSummaryTitle(userText, assistantText string) string {
 		func(seg string) bool { return seg != "" },
 	}
 	for _, keep := range passes {
-		for _, group := range [][]string{assistantSegs, userSegs} {
+		for _, group := range groups {
 			for _, seg := range group {
 				if !keep(seg) {
 					continue
