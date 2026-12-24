@@ -4791,6 +4791,7 @@ function buildChatPayload(conversation, text, attachments = [], extra = {}) {
   const payload = {
     message: finalText,
     prompt: finalText,
+    conversationId: conversation?.id || "",
     projectPath,
     cwd: String(conversation?.cwd || projectPath),
     model: chatModelRef(),
@@ -5578,8 +5579,52 @@ async function requestSessionSummary(conversation) {
   }
 }
 
+const RUN_SCOPED_EVENTS = new Set([
+  "agent_start",
+  "message_start",
+  "message_update",
+  "text_delta",
+  "thinking_delta",
+  "message_end",
+  "usage",
+  "entry_appended",
+  "tool_execution_start",
+  "tool_execution_update",
+  "tool_execution_end",
+  "agent_end",
+  "agent_settled",
+  "queue_update",
+  "input"
+]);
+
+function eventTargetsActiveRun(event) {
+  if (!activeRun) return true;
+  const conversation = resolveEventConversation(event);
+  return !conversation || conversation.id === activeRun.conversationId;
+}
+
+function settleBackgroundConversation(event) {
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  conversation.running = false;
+  conversation.cancelled = Boolean(event.aborted);
+  const last = conversation.turns?.[conversation.turns.length - 1];
+  if (last?.pending) {
+    last.pending = false;
+    last.turnFilesResolved = true;
+    last.duration = "—";
+    if (event.aborted && !String(last.reply || "").trim()) last.reply = t("interrupted");
+  }
+  conversation.unread = true;
+  renderSidebar();
+}
+
 function handleChatEvent(event) {
   if (!event || typeof event !== "object") return;
+  if (RUN_SCOPED_EVENTS.has(event.type) && !eventTargetsActiveRun(event)) {
+    if (event.type === "agent_settled") settleBackgroundConversation(event);
+    return;
+  }
   switch (event.type) {
     case "bridge_ready":
       syncBridgeStatus(event.status || {}, true);
@@ -5593,9 +5638,14 @@ function handleChatEvent(event) {
           conv.titleFallbackDone = true;
         }
       }
-      if (event.status === "exited" && activeRun) {
-        const target = activeRunTarget();
-        if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
+      if (event.status === "exited") {
+        const conversation = resolveEventConversation(event);
+        if (activeRun && (!conversation || conversation.id === activeRun.conversationId)) {
+          const target = activeRunTarget();
+          if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
+        } else if (conversation) {
+          settleBackgroundConversation(event);
+        }
       }
       break;
     case "agent_start":
@@ -5801,10 +5851,16 @@ function openExtensionDialog(request = {}) {
 }
 
 async function replyExtensionUI(id, response) {
+  const conversation = activeRunTarget()?.conversation || activeConv();
   await API.request("/api/chat/ui/reply", {
     method: "POST",
     timeout: 15000,
-    body: { id, ...response }
+    body: {
+      id,
+      ...response,
+      sessionId: conversation?.sessionId || "",
+      sessionPath: conversation?.sessionPath || ""
+    }
   });
 }
 
