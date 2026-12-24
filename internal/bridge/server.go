@@ -265,7 +265,12 @@ func (r ChatRequest) projectPath() string {
 }
 
 func (r ChatRequest) messageText() string {
-	return firstNonEmpty(r.Message, r.Text, r.Prompt)
+	for _, value := range []string{r.Message, r.Text, r.Prompt} {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func (r ChatRequest) entryID() string {
@@ -2038,8 +2043,8 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
-	message := strings.TrimSpace(req.messageText())
-	if message == "" {
+	message := req.messageText()
+	if strings.TrimSpace(message) == "" {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
@@ -2084,8 +2089,8 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
-	message := strings.TrimSpace(req.messageText())
-	if message == "" {
+	message := req.messageText()
+	if strings.TrimSpace(message) == "" {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
@@ -2569,6 +2574,7 @@ type chatManager struct {
 	sessionID     string
 	sessionPath   string
 	cwd           string
+	skills        []string
 	model         any
 	thinkingLevel string
 	sessionKey    string
@@ -2629,51 +2635,81 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	if err != nil {
 		return nil, chatSessionInfo{}, err
 	}
+	skills := req.Skills
+	if len(skills) == 0 {
+		skills = req.SelectedSkills
+	}
+	skillPaths := m.server.resolveSkillPaths(cleanStrings(skills), info.Cwd)
 
 	m.mu.Lock()
 	if m.matchesLocked(info, key) {
 		client := m.client
-		current := chatSessionInfo{
-			SessionID:     m.sessionID,
-			SessionPath:   m.sessionPath,
-			Cwd:           m.cwd,
-			Model:         m.model,
-			ThinkingLevel: m.thinkingLevel,
+		needRestart := strings.TrimSpace(m.sessionPath) != "" &&
+			len(missingSkillPathsLocked(m.skills, skillPaths, m.cwd)) > 0
+		if !needRestart || m.running {
+			current := chatSessionInfo{
+				SessionID:     m.sessionID,
+				SessionPath:   m.sessionPath,
+				Cwd:           m.cwd,
+				Model:         m.model,
+				ThinkingLevel: m.thinkingLevel,
+			}
+			m.mu.Unlock()
+			return client, current, nil
 		}
+		info.SessionID = m.sessionID
+		info.SessionPath = m.sessionPath
+		if info.Cwd == "" {
+			info.Cwd = m.cwd
+		}
+		key = sessionKeyFor(info)
+		m.client = nil
+		m.sessionKey = ""
+		m.sessionID = ""
+		m.sessionPath = ""
+		m.cwd = ""
+		m.model = nil
+		m.thinkingLevel = ""
+		m.skills = nil
 		m.mu.Unlock()
-		return client, current, nil
+		m.failPendingForClient(client, errors.New("pi session reloading skills"))
+		_ = client.Close()
+		goto launch
 	}
-	old := m.client
-	m.client = nil
-	m.sessionKey = ""
-	m.sessionID = ""
-	m.sessionPath = ""
-	m.cwd = ""
-	m.model = nil
-	m.thinkingLevel = ""
-	m.running = false
-	m.mu.Unlock()
-
-	if old != nil {
-		m.failPendingForClient(old, errors.New("pi session replaced"))
-		_ = old.Close()
-	}
-
-	settings, _ := m.server.config.LoadDesktopSettings()
-	toolPreset := strings.TrimSpace(req.ToolPreset)
-	codemode := true
-	if settings != nil {
-		if toolPreset == "" {
-			toolPreset = settings.ToolPreset
+	{
+		old := m.client
+		m.client = nil
+		m.sessionKey = ""
+		m.sessionID = ""
+		m.sessionPath = ""
+		m.cwd = ""
+		m.model = nil
+		m.thinkingLevel = ""
+		m.skills = nil
+		m.running = false
+		m.mu.Unlock()
+		if old != nil {
+			m.failPendingForClient(old, errors.New("pi session replaced"))
+			_ = old.Close()
 		}
-		codemode = settings.Codemode
+	}
+
+launch:
+	var (
+		toolPreset = strings.TrimSpace(req.ToolPreset)
+		codemode   = true
+	)
+	if m.server != nil && m.server.config != nil {
+		settings, _ := m.server.config.LoadDesktopSettings()
+		if settings != nil {
+			if toolPreset == "" {
+				toolPreset = settings.ToolPreset
+			}
+			codemode = settings.Codemode
+		}
 	}
 	if req.Codemode != nil {
 		codemode = *req.Codemode
-	}
-	skills := req.Skills
-	if len(skills) == 0 {
-		skills = req.SelectedSkills
 	}
 	launch := pi.LaunchOptions{
 		Cwd:         info.Cwd,
@@ -2682,7 +2718,7 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 		Thinking:    req.thinkingLevel(),
 		ToolPreset:  toolPreset,
 		Codemode:    codemode,
-		Skills:      m.server.resolveSkillPaths(cleanStrings(skills)),
+		Skills:      skillPaths,
 	}
 	client, err := m.startRPC(m.ctx, launch)
 	if err != nil {
@@ -2697,6 +2733,7 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	m.cwd = info.Cwd
 	m.model = nil
 	m.thinkingLevel = ""
+	m.skills = append([]string(nil), skillPaths...)
 	m.running = false
 	m.mu.Unlock()
 
@@ -3417,40 +3454,244 @@ func cleanStrings(values []string) []string {
 	return out
 }
 
-func (s *Server) resolveSkillPaths(values []string) []string {
+func cleanSkillPath(value, cwd string) string {
+	value = strings.TrimSpace(value)
+	value = strings.Trim(value, `"'`)
+	if strings.HasPrefix(strings.ToLower(value), "file://") {
+		value = value[len("file://"):]
+	}
+	if value == "~" || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if value == "~" {
+				value = home
+			} else {
+				value = filepath.Join(home, value[2:])
+			}
+		}
+	}
+	if value == "" {
+		return ""
+	}
+	if !filepath.IsAbs(value) {
+		base := strings.TrimSpace(cwd)
+		if base == "" {
+			base = "."
+		}
+		if abs, err := filepath.Abs(filepath.Join(base, value)); err == nil {
+			value = abs
+		}
+	}
+	return filepath.Clean(value)
+}
+
+func skillTargetForInfo(skill config.SkillInfo) string {
+	path := strings.TrimSpace(skill.Path)
+	dir := strings.TrimSpace(skill.Dir)
+	if strings.EqualFold(filepath.Base(path), "SKILL.md") {
+		return firstNonEmpty(dir, filepath.Dir(path))
+	}
+	if strings.EqualFold(filepath.Ext(path), ".md") {
+		return path
+	}
+	return firstNonEmpty(dir, path)
+}
+
+func addProjectSkillsToIndex(cwd string, add func(name, target string)) {
+	if strings.TrimSpace(cwd) == "" {
+		return
+	}
+	for _, rel := range []string{filepath.Join(".pi", "skills"), filepath.Join(".agents", "skills")} {
+		root := filepath.Join(cwd, rel)
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			full := filepath.Join(root, entry.Name())
+			if entry.IsDir() {
+				skillFile := filepath.Join(full, "SKILL.md")
+				if info, err := os.Stat(skillFile); err == nil && !info.IsDir() {
+					name := readSkillFrontmatterName(skillFile)
+					if name == "" {
+						name = entry.Name()
+					}
+					add(name, full)
+					add(entry.Name(), full)
+				}
+				continue
+			}
+			if strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
+				name := readSkillFrontmatterName(full)
+				if name == "" {
+					name = strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+				}
+				add(name, full)
+				add(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())), full)
+			}
+		}
+	}
+}
+
+func readSkillFrontmatterName(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return ""
+	}
+	for i := 1; i < len(lines) && i < 64; i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "---" || line == "..." {
+			break
+		}
+		if strings.HasPrefix(strings.ToLower(line), "name:") {
+			value := strings.TrimSpace(line[len("name:"):])
+			value = strings.Trim(value, `"'`)
+			if value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveSkillPaths(values []string, cwdHint ...string) []string {
 	if len(values) == 0 {
 		return nil
 	}
-	skills, err := s.config.ListSkills()
-	if err != nil {
-		return values
+	cwd := ""
+	if len(cwdHint) > 0 {
+		cwd = strings.TrimSpace(cwdHint[0])
 	}
-	byName := make(map[string]string, len(skills)*2)
-	for _, skill := range skills {
-		dir := firstNonEmpty(skill.Dir, filepath.Dir(skill.Path))
-		if dir == "" {
-			continue
+	byName := make(map[string]string)
+	add := func(name, target string) {
+		name = strings.ToLower(strings.TrimSpace(name))
+		target = cleanSkillPath(target, cwd)
+		if name != "" && target != "" {
+			byName[name] = target
 		}
-		byName[strings.ToLower(skill.Name)] = dir
-		byName[strings.ToLower(strings.TrimSuffix(filepath.Base(skill.Path), filepath.Ext(skill.Path)))] = dir
 	}
+	if s != nil && s.config != nil {
+		if skills, err := s.config.ListSkills(); err == nil {
+			for _, skill := range skills {
+				target := skillTargetForInfo(skill)
+				if target == "" {
+					continue
+				}
+				cleaned := cleanSkillPath(target, cwd)
+				key := strings.ToLower(strings.TrimSpace(skill.Name))
+				if key != "" {
+					if _, exists := byName[key]; !exists {
+						byName[key] = cleaned
+					}
+				}
+				baseKey := strings.ToLower(filepath.Base(cleaned))
+				if _, exists := byName[baseKey]; !exists {
+					byName[baseKey] = cleaned
+				}
+				base := filepath.Base(skill.Path)
+				if !strings.EqualFold(base, "SKILL.md") && strings.EqualFold(filepath.Ext(base), ".md") {
+					stem := strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base)))
+					if _, exists := byName[stem]; !exists {
+						byName[stem] = cleaned
+					}
+				}
+				byName[strings.ToLower(cleaned)] = cleaned
+			}
+		}
+	}
+	addProjectSkillsToIndex(cwd, add)
+
 	resolved := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
+	seen := make(map[string]struct{}, len(values))
+	push := func(path string) {
+		if path == "" {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(path))
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		resolved = append(resolved, filepath.Clean(path))
+	}
+	for _, raw := range values {
+		value := strings.TrimSpace(raw)
 		if value == "" {
 			continue
 		}
-		if filepath.IsAbs(value) {
-			resolved = append(resolved, value)
+		trimmed := strings.Trim(value, `"'`)
+		isPathLike := filepath.IsAbs(trimmed)
+		if !isPathLike {
+			if strings.HasPrefix(trimmed, "~") || strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+				isPathLike = true
+			} else if candidate := cleanSkillPath(trimmed, cwd); candidate != "" {
+				if info, err := os.Stat(candidate); err == nil {
+					isPathLike = info.IsDir() || strings.EqualFold(filepath.Ext(candidate), ".md")
+				}
+			}
+		}
+		if isPathLike {
+			push(cleanSkillPath(trimmed, cwd))
 			continue
 		}
-		if mapped := byName[strings.ToLower(value)]; mapped != "" {
-			resolved = append(resolved, mapped)
+		if mapped := byName[strings.ToLower(trimmed)]; mapped != "" {
+			push(mapped)
 			continue
 		}
-		resolved = append(resolved, value)
+		push(cleanSkillPath(trimmed, cwd))
 	}
 	return resolved
+}
+
+func isDefaultDiscoveredSkillPath(path string) bool {
+	cleaned := strings.ToLower(filepath.Clean(path))
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	for _, root := range []string{
+		filepath.Join(home, ".pi", "agent", "skills"),
+		filepath.Join(home, ".agents", "skills"),
+	} {
+		rel, relErr := filepath.Rel(strings.ToLower(filepath.Clean(root)), cleaned)
+		if relErr == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+			return true
+		}
+	}
+	return false
+}
+
+func missingSkillPathsLocked(current, requested []string, _ string) []string {
+	if len(requested) == 0 {
+		return nil
+	}
+	have := make(map[string]struct{}, len(current))
+	for _, item := range current {
+		if item != "" {
+			have[strings.ToLower(filepath.Clean(item))] = struct{}{}
+		}
+	}
+	var missing []string
+	for _, item := range requested {
+		if item == "" {
+			continue
+		}
+		key := strings.ToLower(filepath.Clean(item))
+		if _, ok := have[key]; ok {
+			continue
+		}
+		if isDefaultDiscoveredSkillPath(key) {
+			continue
+		}
+		missing = append(missing, item)
+	}
+	return missing
 }
 
 func mergedEnv(overrides map[string]string) []string {
