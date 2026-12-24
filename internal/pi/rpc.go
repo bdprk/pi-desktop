@@ -223,9 +223,7 @@ func (c *Client) Close() error {
 	c.mu.Lock()
 	_ = c.stdin.Close()
 	c.mu.Unlock()
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-	}
+	_ = KillProcessTree(c.cmd)
 	<-c.done
 	return nil
 }

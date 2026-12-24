@@ -274,6 +274,10 @@ func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string
 	args = append(args, "--thinking", "off", prompt)
 
 	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Cancel = func() error {
+		return pi.KillProcessTree(cmd)
+	}
+	cmd.WaitDelay = 2 * time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
