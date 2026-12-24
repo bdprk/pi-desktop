@@ -88,6 +88,7 @@ func (u TokenUsage) CacheHitRate() float64 {
 type Session struct {
 	ID                string     `json:"id"`
 	Title             string     `json:"title"`
+	TitleManual       bool       `json:"titleManual,omitempty"`
 	Name              string     `json:"name,omitempty"`
 	FirstMessage      string     `json:"firstMessage,omitempty"`
 	ProjectPath       string     `json:"projectPath"`
@@ -868,6 +869,7 @@ func (s *Store) sessionsLocked() []Session {
 			if overlay.Title != nil {
 				session.Title = *overlay.Title
 			}
+			session.TitleManual = overlay.TitleManual
 			if overlay.ProjectPath != "" {
 				session.ProjectPath = overlay.ProjectPath
 			}
@@ -1230,6 +1232,37 @@ func (s *Store) RenameSession(sessionID, title string) error {
 	})
 }
 
+// RenameSessionManual sets a user-authored title override. Unlike
+// RenameSession, the manual flag protects the title from later automatic
+// summary generation, including across restarts.
+func (s *Store) RenameSessionManual(sessionID, title string) error {
+	title = strings.TrimSpace(title)
+	return s.mutateSession(sessionID, func(state *sessionState) bool {
+		changed := false
+		if title == "" {
+			if state.Title != nil {
+				state.Title = nil
+				changed = true
+			}
+			if state.TitleManual {
+				state.TitleManual = false
+				changed = true
+			}
+			return changed
+		}
+		if state.Title == nil || *state.Title != title {
+			value := title
+			state.Title = &value
+			changed = true
+		}
+		if !state.TitleManual {
+			state.TitleManual = true
+			changed = true
+		}
+		return changed
+	})
+}
+
 func (s *Store) mutateSession(sessionID string, mutate func(*sessionState) bool) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -1549,6 +1582,7 @@ type sessionState struct {
 	Unread      bool    `json:"unread,omitempty"`
 	Archived    bool    `json:"archived,omitempty"`
 	Title       *string `json:"title,omitempty"`
+	TitleManual bool    `json:"titleManual,omitempty"`
 	ProjectPath string  `json:"projectPath,omitempty"`
 	Cwd         string  `json:"cwd,omitempty"`
 }

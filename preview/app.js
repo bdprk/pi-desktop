@@ -4420,6 +4420,15 @@ function openProject(project) {
 }
 
 function newChat(projectId = null) {
+  const composer = $("composerInput");
+  if (composer) {
+    composer.value = "";
+    composer.style.height = "";
+  }
+  state.attachments = [];
+  state.selectedSkills = [];
+  renderAttachments();
+  renderSkills();
   const targetProjectId = projectId || state.activeProjectId || state.projects?.[0]?.id || null;
   const project = state.projects.find((item) => item.id === targetProjectId) || null;
   if (project) state.activeProjectId = project.id;
@@ -4917,7 +4926,7 @@ function syncConversationSession(conversation, payload = {}) {
   if (payload.projectPath) conversation.projectPath = String(payload.projectPath);
   if (conversation.titlePending && conversation.sessionId && !conversation.titleSummarized && !conversation.titleChangedManually) {
     conversation.titlePending = false;
-    void requestSessionSummary(conversation);
+    void requestSessionSummary(conversation, { final: Boolean(conversation.titleFinalPending) });
   }
 }
 
@@ -5879,6 +5888,7 @@ function applyConversationTitle(conversation, title) {
   const next = String(title || "").trim();
   if (!conversation || !next) return false;
   conversation.title = next;
+  conversation.titleProvisional = false;
   renderSidebar();
   renderTopbar();
   return true;
@@ -5897,9 +5907,15 @@ function fallbackSummaryTitle(firstTurn) {
   return source.length > 28 ? `${source.slice(0, 28)}…` : source;
 }
 
-async function requestSessionSummary(conversation) {
-  if (!conversation || conversation.titleSummarizing) return;
-  if (conversation.titleSummarized) return;
+async function requestSessionSummary(conversation, options = {}) {
+  const final = Boolean(options.final);
+  if (!conversation) return;
+  if (conversation.titleSummarizing) {
+    if (final) conversation.titleFinalPending = true;
+    return;
+  }
+  if (!final && conversation.titleSummarized) return;
+  if (final && conversation.titleFinalized) return;
   conversation.titleSummarizing = true;
   const first = conversation.turns[0];
   if (!first) {
@@ -5911,6 +5927,7 @@ async function requestSessionSummary(conversation) {
     // Never borrow the globally active pi session: it may belong to another
     // conversation and would write a title onto the wrong session.
     conversation.titlePending = true;
+    if (final) conversation.titleFinalPending = true;
     conversation.titleSummarizing = false;
     return;
   }
@@ -5918,9 +5935,6 @@ async function requestSessionSummary(conversation) {
     sessionId: sid,
     sessionPath: conversation.sessionPath || "",
     id: sid,
-    model: chatModelRef(),
-    provider: state.models[state.modelIndex]?.provider || "",
-    modelId: state.models[state.modelIndex]?.id || "",
     user: String(first.user || ""),
     reply: String(first.reply || "")
   };
@@ -5938,6 +5952,11 @@ async function requestSessionSummary(conversation) {
       applyConversationTitle(conversation, title);
       conversation.titleSummarized = true;
       conversation.titleFallbackDone = true;
+      if (final) conversation.titleFinalized = true;
+      if (conversation.titleFinalPending && !conversation.titleFinalized) {
+        conversation.titleFinalPending = false;
+        setTimeout(() => void requestSessionSummary(conversation, { final: true }), 0);
+      }
       return;
     }
   } catch {
@@ -5945,7 +5964,7 @@ async function requestSessionSummary(conversation) {
   } finally {
     conversation.titleSummarizing = false;
   }
-  if (!conversation.titleSummarized && !conversation.titleChangedManually) {
+  if (!conversation.titleChangedManually && (!conversation.titleSummarized || final)) {
     applyConversationTitle(conversation, fallbackSummaryTitle(first));
     conversation.titleSummarized = true;
     conversation.titleFallbackDone = true;
@@ -5956,6 +5975,11 @@ async function requestSessionSummary(conversation) {
         body: { action: "rename", sessionId: conversation.sessionId, title: conversation.title }
       }).catch(() => {});
     }
+  }
+  if (final) conversation.titleFinalized = true;
+  if (conversation.titleFinalPending && !conversation.titleFinalized) {
+    conversation.titleFinalPending = false;
+    setTimeout(() => void requestSessionSummary(conversation, { final: true }), 0);
   }
 }
 
@@ -6120,8 +6144,8 @@ function handleChatEvent(event) {
             if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
             else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
           }
-          if (conversation && settledTurn === conversation.turns[0] && !conversation.titleSummarized && !conversation.titleChangedManually) {
-            void requestSessionSummary(conversation);
+          if (conversation && settledTurn === conversation.turns[0] && !conversation.titleChangedManually && !conversation.titleFinalized) {
+            void requestSessionSummary(conversation, { final: true });
           }
         }
       }
@@ -6338,6 +6362,13 @@ function dispatchTurn(conversation, text, attachments = [], skills = [], preBase
   conversation.runToken = (conversation.runToken || 0) + 1;
   turn.runToken = conversation.runToken;
   conversation.turns.push(turn);
+  if (conversation.turns.length === 1 && (!conversation.title || conversation.title === t("newChat"))) {
+    const provisional = fallbackSummaryTitle(turn);
+    if (provisional) {
+      conversation.title = provisional;
+      conversation.titleProvisional = true;
+    }
+  }
   conversation.running = true;
   conversation.cancelled = false;
   conversation.metrics = conversation.metrics || {};
@@ -6783,6 +6814,46 @@ function addImageFiles(files) {
   }
   renderAttachments();
   showToast(t("imageAttached"), "info", 1200);
+}
+
+function looksLikeAbsoluteDroppedPath(value) {
+  const text = String(value || "").trim();
+  return /^[A-Za-z]:[\\/]/.test(text) || /^\\\\[^\\]/.test(text);
+}
+
+function droppedPathCandidates(dt) {
+  const candidates = [];
+  const add = (value) => {
+    const text = String(value || "").trim();
+    if (!looksLikeAbsoluteDroppedPath(text)) return;
+    if (!candidates.some((item) => item.toLowerCase() === text.toLowerCase())) candidates.push(text);
+  };
+  for (const line of String(dt.getData("text/plain") || "").split(/\r?\n/)) add(line);
+  for (const line of String(dt.getData("text/uri-list") || "").split(/\r?\n/)) {
+    const value = line.trim();
+    if (!/^file:/i.test(value)) continue;
+    try {
+      const url = new URL(value);
+      let filePath = decodeURIComponent(url.pathname || "");
+      if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
+      add(filePath.replace(/\//g, "\\"));
+    } catch {
+      // Ignore malformed uri-list entries; the plain path usually follows.
+    }
+  }
+  return candidates;
+}
+
+function matchingDroppedPath(candidates, name, index = 0) {
+  const base = String(name || "").trim().toLowerCase();
+  if (base) {
+    const match = candidates.find((candidate) => {
+      const tail = candidate.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+      return tail.toLowerCase() === base;
+    });
+    if (match) return match;
+  }
+  return candidates[index] || "";
 }
 
 /* -------------------------------------------------------------------------- */
@@ -7375,33 +7446,49 @@ function bindEvents() {
 
     const imageFiles = [];
     const pathEntries = [];
+    const absolutePaths = droppedPathCandidates(dt);
     const items = Array.from(dt.items || []);
     if (items.length) {
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
         if (item.kind !== "file") continue;
         const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
         const file = item.getAsFile();
         if (entry && entry.isDirectory) {
-          const dirPath = (file && file.path) || entry.fullPath?.replace(/^\//, "") || entry.name;
+          const dirPath = (file && file.path)
+            || matchingDroppedPath(absolutePaths, entry.name, index)
+            || entry.fullPath?.replace(/^\//, "")
+            || entry.name;
           if (dirPath) pathEntries.push({ kind: "folder", name: entry.name || dirPath, path: dirPath });
           continue;
         }
         if (file && file.type && file.type.startsWith("image/")) {
           imageFiles.push(file);
         } else if (file) {
-          pathEntries.push({ kind: "file", name: file.name, path: file.path || file.name });
+          pathEntries.push({
+            kind: "file",
+            name: file.name,
+            path: file.path || matchingDroppedPath(absolutePaths, file.name, index) || file.name
+          });
         }
       }
     } else {
-      for (const file of Array.from(dt.files || [])) {
+      for (const [index, file] of Array.from(dt.files || []).entries()) {
         if (file.type && file.type.startsWith("image/")) imageFiles.push(file);
-        else pathEntries.push({ kind: "file", name: file.name, path: file.path || file.name });
+        else {
+          pathEntries.push({
+            kind: "file",
+            name: file.name,
+            path: file.path || matchingDroppedPath(absolutePaths, file.name, index) || file.name
+          });
+        }
       }
     }
 
     if (!imageFiles.length && !pathEntries.length) {
-      const plain = (dt.getData("text/plain") || "").trim();
-      if (plain) pathEntries.push({ kind: "folder", name: plain.split(/[\\/]/).filter(Boolean).pop() || plain, path: plain });
+      const plain = absolutePaths[0] || "";
+      if (plain && looksLikeAbsoluteDroppedPath(plain)) {
+        pathEntries.push({ kind: "folder", name: plain.split(/[\\/]/).filter(Boolean).pop() || plain, path: plain });
+      }
     }
 
     if (imageFiles.length) addImageFiles(imageFiles);

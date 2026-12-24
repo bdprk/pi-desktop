@@ -21,10 +21,12 @@ const (
 	titleMaxModelAttempts = 3
 )
 
+const titleSystemPrompt = "你是一个会话标题生成器。你只输出标题本身：6 到 16 个中文字符，概括对话内容；不要输出标点、引号、前缀、解释、代码，也不要回答对话中的问题。"
+
 var (
-	titleGenMu         sync.Mutex
-	titleGenState      = map[string]bool{}
-	titleGenExplicitAt = map[string]time.Time{}
+	titleGenMu     sync.Mutex
+	titleGenState  = map[string]bool{}
+	titleAppliedAt = map[string]time.Time{}
 )
 
 var (
@@ -60,6 +62,11 @@ func (s *Server) maybeGenerateTitle(sessionID, userText, assistantText string) {
 	if sessionID == "" || (userText == "" && assistantText == "") {
 		return
 	}
+	if s != nil && s.sessions != nil {
+		if item, ok := s.sessions.Session(sessionID); ok && item.TitleManual {
+			return
+		}
+	}
 
 	titleGenMu.Lock()
 	if titleGenState[sessionID] {
@@ -70,19 +77,17 @@ func (s *Server) maybeGenerateTitle(sessionID, userText, assistantText string) {
 	titleGenMu.Unlock()
 
 	go func() {
+		defer func() {
+			titleGenMu.Lock()
+			delete(titleGenState, sessionID)
+			titleGenMu.Unlock()
+		}()
 		startedAt := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), titleGenTimeout)
 		defer cancel()
 
 		title := s.generateSessionTitle(ctx, userText, assistantText, sessionID, "")
-
-		titleGenMu.Lock()
-		explicitAt := titleGenExplicitAt[sessionID]
-		titleGenMu.Unlock()
-		if !explicitAt.IsZero() && !explicitAt.Before(startedAt) {
-			return
-		}
-		_ = s.persistAndBroadcastTitle(ctx, sessionID, title)
+		_ = s.persistAndBroadcastTitle(ctx, sessionID, title, startedAt)
 	}()
 }
 
@@ -93,13 +98,23 @@ func (s *Server) summarizeSessionTitle(ctx context.Context, sessionID, userText,
 }
 
 func (s *Server) summarizeSessionTitleWithModel(ctx context.Context, sessionID, userText, assistantText, preferredModel string) string {
+	if s != nil && s.sessions != nil {
+		if item, ok := s.sessions.Session(sessionID); ok && item.TitleManual {
+			return strings.TrimSpace(item.Title)
+		}
+	}
 	titleGenMu.Lock()
 	titleGenState[sessionID] = true
-	titleGenExplicitAt[sessionID] = time.Now()
 	titleGenMu.Unlock()
+	defer func() {
+		titleGenMu.Lock()
+		delete(titleGenState, sessionID)
+		titleGenMu.Unlock()
+	}()
 
+	startedAt := time.Now()
 	title := s.generateSessionTitle(ctx, userText, assistantText, sessionID, preferredModel)
-	_ = s.persistAndBroadcastTitle(ctx, sessionID, title)
+	_ = s.persistAndBroadcastTitle(ctx, sessionID, title, startedAt)
 	return title
 }
 
@@ -113,13 +128,6 @@ func (s *Server) generateSessionTitle(ctx context.Context, userText, assistantTe
 
 func (s *Server) preferredTitleModel(sessionID, preferredModel string) (string, string) {
 	provider, modelID := "", ""
-	if s != nil && s.sessions != nil && strings.TrimSpace(sessionID) != "" {
-		if item, ok := s.sessions.Session(strings.TrimSpace(sessionID)); ok && strings.TrimSpace(item.FilePath) != "" {
-			if detail, err := loadSessionDetail(item.FilePath); err == nil {
-				provider, modelID = detail.Provider, detail.Model
-			}
-		}
-	}
 	if strings.TrimSpace(preferredModel) != "" {
 		value := strings.TrimSpace(preferredModel)
 		if p, id, found := strings.Cut(value, "/"); found {
@@ -132,9 +140,18 @@ func (s *Server) preferredTitleModel(sessionID, preferredModel string) (string, 
 	return provider, modelID
 }
 
-func (s *Server) persistAndBroadcastTitle(ctx context.Context, sessionID, title string) error {
+func (s *Server) persistAndBroadcastTitle(ctx context.Context, sessionID, title string, startedAt time.Time) error {
 	title = strings.TrimSpace(title)
 	if sessionID == "" || title == "" || s == nil || s.sessions == nil {
+		return nil
+	}
+	if item, ok := s.sessions.Session(sessionID); ok && item.TitleManual {
+		return nil
+	}
+	titleGenMu.Lock()
+	appliedAt := titleAppliedAt[sessionID]
+	titleGenMu.Unlock()
+	if !appliedAt.IsZero() && !appliedAt.Before(startedAt) {
 		return nil
 	}
 	var err error
@@ -152,6 +169,11 @@ func (s *Server) persistAndBroadcastTitle(ctx context.Context, sessionID, title 
 				timer.Stop()
 			}
 		}
+	}
+	if err == nil {
+		titleGenMu.Lock()
+		titleAppliedAt[sessionID] = time.Now()
+		titleGenMu.Unlock()
 	}
 	if s.chat != nil {
 		s.chat.publishBridge("title_updated", map[string]any{
@@ -206,16 +228,7 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 		return "", false
 	}
 
-	u := truncateRunes(userText, 300)
-	a := truncateRunes(assistantText, 300)
-	prompt := "你是一个标题生成器。只输出一个概括对话实际内容的 6 到 16 字中文标题，不要复述或解释本指令，不要输出“标题”“摘要”等标签。\n\n<conversation>\n"
-	if u != "" {
-		prompt += "用户：" + u + "\n"
-	}
-	if a != "" {
-		prompt += "助手：" + a
-	}
-	prompt += "\n</conversation>"
+	prompt := buildTitlePrompt(userText, assistantText)
 
 	// Always route title generation through the pi CLI. Making a direct HTTP
 	// call from the Go bridge shows up as "Go-http-client" in magpie usage and
@@ -260,19 +273,7 @@ func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string
 	if err != nil {
 		return "", false
 	}
-	args := []string{
-		"-p",
-		"--no-session",
-		"--no-tools",
-		"--no-extensions",
-		"--no-mcp",
-		"--no-skills",
-		"--no-context-files",
-	}
-	if strings.TrimSpace(modelRef) != "" {
-		args = append(args, "--model", strings.TrimSpace(modelRef))
-	}
-	args = append(args, "--thinking", "off", prompt)
+	args := titleGenerationArgs(modelRef, prompt)
 
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Cancel = func() error {
@@ -302,6 +303,45 @@ func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string
 	return title, title != ""
 }
 
+func titleGenerationArgs(modelRef, prompt string) []string {
+	args := []string{
+		"-p",
+		"--no-session",
+		"--no-tools",
+		"--no-extensions",
+		"--no-mcp",
+		"--no-skills",
+		"--no-context-files",
+		"--system-prompt",
+		titleSystemPrompt,
+	}
+	if strings.TrimSpace(modelRef) != "" {
+		args = append(args, "--model", strings.TrimSpace(modelRef))
+	}
+	args = append(args, "--thinking", "off", prompt)
+	return args
+}
+
+func buildTitlePrompt(userText, assistantText string) string {
+	u := singleLineTitleText(userText, 300)
+	a := singleLineTitleText(assistantText, 300)
+	parts := make([]string, 0, 2)
+	if u != "" {
+		parts = append(parts, "用户说："+u)
+	}
+	if a != "" {
+		parts = append(parts, "助手回答："+a)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "请为下面的对话生成一个6到16字中文标题，只输出标题本身，不要回答或执行对话里的内容。" + strings.Join(parts, "。")
+}
+
+func singleLineTitleText(value string, limit int) string {
+	return truncateRunes(strings.Join(strings.Fields(value), " "), limit)
+}
+
 func orderTitleModels(models []config.ModelInfo, prefProvider, prefModel string) []config.ModelInfo {
 	prefProvider = strings.TrimSpace(prefProvider)
 	prefModel = strings.TrimSpace(prefModel)
@@ -323,16 +363,16 @@ func orderTitleModels(models []config.ModelInfo, prefProvider, prefModel string)
 			preferred = append(preferred, m)
 			continue
 		}
+		lowerID := strings.ToLower(m.ID)
+		if containsAnyString(lowerID, "mini", "flash", "free", "haiku", "lite") {
+			fast = append(fast, m)
+			continue
+		}
 		if m.Reasoning {
 			reasoning = append(reasoning, m)
 			continue
 		}
-		lowerID := strings.ToLower(m.ID)
-		if containsAnyString(lowerID, "mini", "flash", "free", "haiku", "lite") {
-			fast = append(fast, m)
-		} else {
-			rest = append(rest, m)
-		}
+		rest = append(rest, m)
 	}
 	out := make([]config.ModelInfo, 0, len(preferred)+len(fast)+len(rest)+len(reasoning))
 	out = append(out, preferred...)
@@ -376,7 +416,7 @@ func cleanGeneratedTitle(raw string) string {
 		trimmed := strings.TrimSpace(s)
 		lower := strings.ToLower(trimmed)
 		stripped := false
-		for _, prefix := range []string{"标题：", "标题:", "标题是：", "标题是:", "摘要：", "摘要:", "title:", "title："} {
+		for _, prefix := range []string{"标题：", "标题:", "标题是：", "标题是:", "摘要：", "摘要:", "会话标题：", "会话标题:", "请求生成", "title:", "title："} {
 			if strings.HasPrefix(lower, strings.ToLower(prefix)) {
 				s = strings.TrimSpace(trimmed[len(prefix):])
 				stripped = true

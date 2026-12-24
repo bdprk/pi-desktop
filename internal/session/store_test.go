@@ -229,8 +229,8 @@ func TestStorePersistsMetadataAndProjectOrdering(t *testing.T) {
 	if err := store.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
-	if err := store.RenameSession(id1, "Renamed Alpha"); err != nil {
-		t.Fatalf("RenameSession: %v", err)
+	if err := store.RenameSessionManual(id1, "Renamed Alpha"); err != nil {
+		t.Fatalf("RenameSessionManual: %v", err)
 	}
 	if err := store.SetPinned(id1, true); err != nil {
 		t.Fatalf("SetPinned: %v", err)
@@ -266,7 +266,7 @@ func TestStorePersistsMetadataAndProjectOrdering(t *testing.T) {
 		t.Fatalf("cached sessions = %d, want 2", len(cached))
 	}
 	cached1 := mustSession(t, reopened, id1)
-	if !cached1.Pinned || cached1.Title != "Renamed Alpha" {
+	if !cached1.Pinned || cached1.Title != "Renamed Alpha" || !cached1.TitleManual {
 		t.Fatalf("cached session 1 = %#v", cached1)
 	}
 	cached2 := mustSession(t, reopened, id2)

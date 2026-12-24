@@ -856,7 +856,7 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 			contextPct = roundPercentage(float64(contextTokens) / float64(contextWindow) * 100)
 		}
 	}
-	if len(turns) > 0 && strings.TrimSpace(item.Name) == "" {
+	if len(turns) > 0 && strings.TrimSpace(item.Name) == "" && !item.TitleManual {
 		s.maybeGenerateTitle(item.ID, allTurns[0].User, allTurns[0].Reply)
 	}
 	var files []session.ChangedFile
@@ -1415,7 +1415,13 @@ func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
 	case "unarchive":
 		err = s.sessions.SetArchived(sessionID, false)
 	case "rename", "title":
-		err = s.sessions.RenameSession(sessionID, firstNonEmpty(req.Title, req.Name, req.Value))
+		title := firstNonEmpty(req.Title, req.Name, req.Value)
+		err = s.sessions.RenameSessionManual(sessionID, title)
+		if err == nil && strings.TrimSpace(title) != "" {
+			titleGenMu.Lock()
+			titleAppliedAt[sessionID] = time.Now()
+			titleGenMu.Unlock()
+		}
 	case "assign", "move", "setproject", "move_to_project", "assign_project":
 		err = s.sessions.AssignSessionToProject(sessionID, firstNonEmpty(req.ProjectPath, req.ProjectPath2, req.ProjectID))
 	default:
@@ -2248,6 +2254,16 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	disposition := response.Disposition
 	if disposition == "" {
 		disposition = rawString(response.Raw, "data", "disposition")
+	}
+	// A new conversation has no session id yet, so this is the first prompt.
+	// Kick off the real model-generated title immediately; it runs alongside
+	// the assistant reply and is pushed to the UI through title_updated.
+	newConversation := strings.TrimSpace(req.SessionID) == "" &&
+		strings.TrimSpace(req.SessionIDAlt) == "" &&
+		strings.TrimSpace(req.Session) == "" &&
+		req.sessionPath() == ""
+	if behavior == "" && newConversation && strings.TrimSpace(info.SessionID) != "" {
+		s.maybeGenerateTitle(info.SessionID, message, "")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
