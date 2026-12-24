@@ -11,7 +11,7 @@ import (
 )
 
 func TestResolveExistingPathValidation(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	filePath := filepath.Join(root, "file.txt")
 	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestResolveExistingPathValidation(t *testing.T) {
 
 func TestSystemRoutesValidatePathsWithoutOpeningShell(t *testing.T) {
 	handler := (&Server{}).routes()
-	root := t.TempDir()
+	root := testTempDir(t)
 	filePath := filepath.Join(root, "file.txt")
 	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)

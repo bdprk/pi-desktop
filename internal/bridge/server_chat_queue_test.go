@@ -14,7 +14,7 @@ import (
 
 func newChatQueueTestServer(t *testing.T, running bool) (*Server, *scriptedRPCClient, *chatSessionState) {
 	t.Helper()
-	root := t.TempDir()
+	root := testTempDir(t)
 	manager := newChatManager(context.Background(), &Server{})
 	client := newScriptedRPCClient()
 	state := &chatSessionState{
