@@ -866,6 +866,9 @@ func (s *Store) sessionsLocked() []Session {
 			if overlay.ProjectPath != "" {
 				session.ProjectPath = overlay.ProjectPath
 			}
+			if overlay.Cwd != "" {
+				session.Cwd = overlay.Cwd
+			}
 			session.Pinned = overlay.Pinned
 			session.Unread = overlay.Unread
 			session.Archived = overlay.Archived
@@ -1324,6 +1327,7 @@ func (s *Store) DeleteProject(path string) error {
 	for _, state := range s.states {
 		if state.ProjectPath != "" && pathKey(state.ProjectPath) == key {
 			state.ProjectPath = ""
+			state.Cwd = ""
 		}
 	}
 	s.generation++
@@ -1427,7 +1431,8 @@ func (s *Store) ReorderProjects(paths []string) error {
 	return nil
 }
 
-// AssignSessionToProject moves a session into a project. An empty projectPath
+// AssignSessionToProject moves a session into a project, persisting both the
+// project assignment and the session's effective cwd. An empty projectPath
 // restores the session's own cwd as its project.
 func (s *Store) AssignSessionToProject(sessionID, projectPath string) error {
 	cleaned := ""
@@ -1448,11 +1453,12 @@ func (s *Store) AssignSessionToProject(sessionID, projectPath string) error {
 		state = &sessionState{}
 		s.states[sessionID] = state
 	}
-	if state.ProjectPath == cleaned {
+	if state.ProjectPath == cleaned && state.Cwd == cleaned {
 		s.mu.Unlock()
 		return nil
 	}
 	state.ProjectPath = cleaned
+	state.Cwd = cleaned
 	if cleaned != "" && s.findProjectLocked(cleaned) == nil {
 		s.projects = append(s.projects, &projectState{
 			Path:  cleaned,
@@ -1539,6 +1545,7 @@ type sessionState struct {
 	Archived    bool    `json:"archived,omitempty"`
 	Title       *string `json:"title,omitempty"`
 	ProjectPath string  `json:"projectPath,omitempty"`
+	Cwd         string  `json:"cwd,omitempty"`
 }
 
 type projectState struct {

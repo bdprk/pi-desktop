@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -37,7 +38,10 @@ const (
 	maxRequestBody    = 2 << 20
 	maxSSEHistory     = 500
 	piProbeTTL        = 30 * time.Second
+	piGetStateTimeout = 5 * time.Second
 	createNoWindow    = 0x08000000
+
+	defaultSessionContextWindow int64 = 200000
 )
 
 // WindowActions are the host window callbacks injected by main.go. Keeping
@@ -703,10 +707,13 @@ type sessionDetailTurn struct {
 
 // sessionDetailResponse is the payload returned by GET /api/sessions/detail.
 type sessionDetailResponse struct {
-	SessionID string                `json:"sessionId"`
-	Cwd      string                `json:"cwd"`
-	Turns    []sessionDetailTurn   `json:"turns"`
-	Files    []session.ChangedFile `json:"files"`
+	SessionID   string                `json:"sessionId"`
+	Cwd         string                `json:"cwd"`
+	ContextPct  float64               `json:"contextPct"`
+	TotalTokens int64                 `json:"totalTokens"`
+	CacheHit    float64               `json:"cacheHit"`
+	Turns       []sessionDetailTurn   `json:"turns"`
+	Files       []session.ChangedFile `json:"files"`
 }
 
 func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
@@ -721,25 +728,41 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "session not found: "+id)
 		return
 	}
-	turns, err := loadSessionTurns(item.FilePath)
+	detail, err := loadSessionDetail(item.FilePath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read session history: "+err.Error())
 		return
 	}
+	turns := detail.Turns
 	cwd := firstNonEmpty(item.Cwd, item.ProjectPath)
 	diff, err := workspaceDiff(r.Context(), cwd)
 	if err != nil {
 		// A missing/non-git workspace is not fatal: still return the history.
 		diff = &session.DiffSummary{}
 	}
+	contextWindow := s.resolveSessionContextWindow(detail.Provider, detail.Model)
+	var (
+		contextPct  float64
+		totalTokens int64
+		cacheHit    float64
+	)
+	if detail.LastAssistantUsage != nil {
+		usage := *detail.LastAssistantUsage
+		totalTokens = usage.TotalTokens
+		cacheHit = usage.CacheHitRate()
+		contextPct = roundPercentage(float64(totalTokens) / float64(contextWindow) * 100)
+	}
 	if len(turns) > 0 {
 		s.maybeGenerateTitle(item.ID, turns[0].User, turns[0].Reply)
 	}
 	response := sessionDetailResponse{
-		SessionID: item.ID,
-		Cwd:       cwd,
-		Turns:    turns,
-		Files:    nonNil(diff.Files),
+		SessionID:   item.ID,
+		Cwd:         cwd,
+		ContextPct:  contextPct,
+		TotalTokens: totalTokens,
+		CacheHit:    cacheHit,
+		Turns:       turns,
+		Files:       nonNil(diff.Files),
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -758,16 +781,53 @@ func (s *Server) handleSessionSummarize(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+type sessionAssistantUsage struct {
+	Input       int64 `json:"input"`
+	Output      int64 `json:"output"`
+	CacheRead   int64 `json:"cacheRead"`
+	CacheWrite  int64 `json:"cacheWrite"`
+	TotalTokens int64 `json:"totalTokens"`
+}
+
+func (u sessionAssistantUsage) tokenUsage() session.TokenUsage {
+	total := u.TotalTokens
+	if total <= 0 {
+		total = u.Input + u.Output + u.CacheRead + u.CacheWrite
+	}
+	return session.TokenUsage{
+		InputTokens:      u.Input,
+		OutputTokens:     u.Output,
+		CacheReadTokens:  u.CacheRead,
+		CacheWriteTokens: u.CacheWrite,
+		TotalTokens:      total,
+	}
+}
+
+type loadedSessionDetail struct {
+	Turns              []sessionDetailTurn
+	LastAssistantUsage *session.TokenUsage
+	Model              string
+	Provider           string
+}
+
 // loadSessionTurns parses the user/assistant history of one session JSONL file
 // and converts it into the frontend conversation.turns structure.
 func loadSessionTurns(filePath string) ([]sessionDetailTurn, error) {
-	file, err := os.Open(filePath)
+	detail, err := loadSessionDetail(filePath)
 	if err != nil {
 		return nil, err
 	}
+	return detail.Turns, nil
+}
+
+func loadSessionDetail(filePath string) (loadedSessionDetail, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return loadedSessionDetail{}, err
+	}
 	defer file.Close()
 
-	var turns []sessionDetailTurn
+	var detail loadedSessionDetail
 	current := sessionDetailTurn{}
 	haveTurn := false
 	scanner := bufio.NewScanner(file)
@@ -781,17 +841,31 @@ func loadSessionTurns(filePath string) ([]sessionDetailTurn, error) {
 			Type      string `json:"type"`
 			ID        string `json:"id"`
 			Timestamp string `json:"timestamp"`
+			Provider  string `json:"provider"`
+			Model     string `json:"model"`
+			ModelID   string `json:"modelId"`
 			Message   *struct {
-				Role      string            `json:"role"`
-				Content   json.RawMessage   `json:"content"`
-				Timestamp int64            `json:"timestamp"`
-				Usage     *session.TokenUsage `json:"usage"`
+				Role      string                 `json:"role"`
+				Content   json.RawMessage        `json:"content"`
+				Timestamp int64                  `json:"timestamp"`
+				Model     string                 `json:"model"`
+				Provider  string                 `json:"provider"`
+				Usage     *sessionAssistantUsage `json:"usage"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			continue
 		}
 		if entry.Type == "session" {
+			continue
+		}
+		if entry.Type == "model_change" {
+			if provider := strings.TrimSpace(entry.Provider); provider != "" {
+				detail.Provider = provider
+			}
+			if model := strings.TrimSpace(firstNonEmpty(entry.ModelID, entry.Model)); model != "" {
+				detail.Model = model
+			}
 			continue
 		}
 		if entry.Type != "message" || entry.Message == nil {
@@ -807,33 +881,44 @@ func loadSessionTurns(filePath string) ([]sessionDetailTurn, error) {
 		switch role {
 		case "user":
 			if haveTurn {
-				turns = append(turns, current)
+				detail.Turns = append(detail.Turns, current)
 			}
 			current = sessionDetailTurn{
-				ID:        entry.ID,
-				EntryID:   entry.ID,
-				Anchor:    text,
-				User:      text,
-				Thinking:  "",
-				Tools:     []sessionToolCall{},
-				Reply:     "",
-				Files:     []session.ChangedFile{},
-				Images:    []map[string]any{},
-				Pending:   false,
+				ID:       entry.ID,
+				EntryID:  entry.ID,
+				Anchor:   text,
+				User:     text,
+				Thinking: "",
+				Tools:    []sessionToolCall{},
+				Reply:    "",
+				Files:    []session.ChangedFile{},
+				Images:   []map[string]any{},
+				Pending:  false,
 			}
 			haveTurn = true
 		case "assistant":
+			detail.LastAssistantUsage = nil
+			if entry.Message.Usage != nil {
+				usage := entry.Message.Usage.tokenUsage()
+				detail.LastAssistantUsage = &usage
+			}
+			if provider := strings.TrimSpace(entry.Message.Provider); provider != "" {
+				detail.Provider = provider
+			}
+			if model := strings.TrimSpace(entry.Message.Model); model != "" {
+				detail.Model = model
+			}
 			if !haveTurn {
 				current = sessionDetailTurn{
-					ID:        entry.ID,
-					EntryID:   "",
-					Anchor:    text,
-					User:      "",
-					Tools:     []sessionToolCall{},
-					Reply:     "",
-					Files:     []session.ChangedFile{},
-					Images:    []map[string]any{},
-					Pending:   false,
+					ID:      entry.ID,
+					EntryID: "",
+					Anchor:  text,
+					User:    "",
+					Tools:   []sessionToolCall{},
+					Reply:   "",
+					Files:   []session.ChangedFile{},
+					Images:  []map[string]any{},
+					Pending: false,
 				}
 				haveTurn = true
 			}
@@ -844,9 +929,70 @@ func loadSessionTurns(filePath string) ([]sessionDetailTurn, error) {
 		}
 	}
 	if haveTurn {
-		turns = append(turns, current)
+		detail.Turns = append(detail.Turns, current)
 	}
-	return turns, scanner.Err()
+	return detail, scanner.Err()
+}
+
+func (s *Server) resolveSessionContextWindow(provider, model string) int64 {
+	if s == nil || s.config == nil {
+		return defaultSessionContextWindow
+	}
+	models, err := s.config.ListModels()
+	if err != nil {
+		return defaultSessionContextWindow
+	}
+	if window := matchingModelContextWindow(models, provider, model); window > 0 {
+		return window
+	}
+	return defaultSessionContextWindow
+}
+
+func matchingModelContextWindow(models []config.ModelInfo, provider, model string) int64 {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return 0
+	}
+	find := func(wantProvider, wantModel string) int64 {
+		for _, item := range models {
+			if item.ContextWindow <= 0 {
+				continue
+			}
+			if wantProvider != "" && !strings.EqualFold(item.Provider, wantProvider) {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(item.ID), wantModel) {
+				continue
+			}
+			return item.ContextWindow
+		}
+		return 0
+	}
+	if provider != "" {
+		if window := find(provider, model); window > 0 {
+			return window
+		}
+		prefix := provider + "/"
+		if strings.HasPrefix(strings.ToLower(model), strings.ToLower(prefix)) {
+			if window := find(provider, model[len(prefix):]); window > 0 {
+				return window
+			}
+		}
+	}
+	if index := strings.Index(model, "/"); index > 0 && index < len(model)-1 {
+		if window := find(model[:index], model[index+1:]); window > 0 {
+			return window
+		}
+	}
+	if provider == "" {
+		return find("", model)
+	}
+	return 0
+}
+
+func roundPercentage(value float64) float64 {
+	return math.Round(value*100) / 100
 }
 
 func messageText(raw json.RawMessage) string {
@@ -878,7 +1024,7 @@ func messageThinking(raw json.RawMessage) string {
 		return ""
 	}
 	var blocks []struct {
-		Type    string `json:"type"`
+		Type     string `json:"type"`
 		Thinking string `json:"thinking"`
 		Text     string `json:"text"`
 	}
@@ -935,6 +1081,7 @@ func messageToolCalls(raw json.RawMessage) []sessionToolCall {
 }
 
 func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
+	s.ensureInitialScan(r.Context())
 	var req struct {
 		Action       string `json:"action"`
 		Op           string `json:"op"`
@@ -1000,7 +1147,7 @@ func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
 		err = s.sessions.SetArchived(sessionID, false)
 	case "rename", "title":
 		err = s.sessions.RenameSession(sessionID, firstNonEmpty(req.Title, req.Name, req.Value))
-	case "assign", "move", "setproject":
+	case "assign", "move", "setproject", "move_to_project", "assign_project":
 		err = s.sessions.AssignSessionToProject(sessionID, firstNonEmpty(req.ProjectPath, req.ProjectPath2, req.ProjectID))
 	default:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported session action %q", action))
@@ -2285,19 +2432,23 @@ func sortDiscoveredModels(models []DiscoveredModel) {
 // ---------------------------------------------------------------------------
 
 type chatSessionInfo struct {
-	SessionID   string
-	SessionPath string
-	Cwd         string
+	SessionID     string
+	SessionPath   string
+	Cwd           string
+	Model         any
+	ThinkingLevel string
 }
 
 // ChatStatus is returned by GET /api/chat/status and the SSE ready event.
 type ChatStatus struct {
-	Active      bool   `json:"active"`
-	Running     bool   `json:"running"`
-	SessionID   string `json:"sessionId,omitempty"`
-	SessionPath string `json:"sessionPath,omitempty"`
-	Cwd         string `json:"cwd,omitempty"`
-	EventID     uint64 `json:"eventId"`
+	Active        bool   `json:"active"`
+	Running       bool   `json:"running"`
+	SessionID     string `json:"sessionId,omitempty"`
+	SessionPath   string `json:"sessionPath,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	Model         any    `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	EventID       uint64 `json:"eventId"`
 }
 
 // ChatEvent is one event in the SSE fan-out buffer.
@@ -2323,22 +2474,24 @@ type chatManager struct {
 	ctx    context.Context
 	server *Server
 
-	lifecycleMu  sync.Mutex
-	mu           sync.Mutex
-	client       piRPCClient
-	startRPC     func(context.Context, pi.LaunchOptions) (piRPCClient, error)
-	sessionID    string
-	sessionPath  string
-	cwd          string
-	sessionKey   string
-	running      bool
-	runEpoch     uint64
-	workspaceSeq uint64
-	eventID      uint64
-	history      []ChatEvent
-	subs         map[chan ChatEvent]struct{}
-	pending      map[string]pendingCommand
-	nextCommand  uint64
+	lifecycleMu   sync.Mutex
+	mu            sync.Mutex
+	client        piRPCClient
+	startRPC      func(context.Context, pi.LaunchOptions) (piRPCClient, error)
+	sessionID     string
+	sessionPath   string
+	cwd           string
+	model         any
+	thinkingLevel string
+	sessionKey    string
+	running       bool
+	runEpoch      uint64
+	workspaceSeq  uint64
+	eventID       uint64
+	history       []ChatEvent
+	subs          map[chan ChatEvent]struct{}
+	pending       map[string]pendingCommand
+	nextCommand   uint64
 }
 
 func newChatManager(ctx context.Context, server *Server) *chatManager {
@@ -2369,12 +2522,14 @@ func (m *chatManager) Status() ChatStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return ChatStatus{
-		Active:      m.client != nil,
-		Running:     m.running,
-		SessionID:   m.sessionID,
-		SessionPath: m.sessionPath,
-		Cwd:         m.cwd,
-		EventID:     m.eventID,
+		Active:        m.client != nil,
+		Running:       m.running,
+		SessionID:     m.sessionID,
+		SessionPath:   m.sessionPath,
+		Cwd:           m.cwd,
+		Model:         m.model,
+		ThinkingLevel: m.thinkingLevel,
+		EventID:       m.eventID,
 	}
 }
 
@@ -2390,7 +2545,13 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	m.mu.Lock()
 	if m.matchesLocked(info, key) {
 		client := m.client
-		current := chatSessionInfo{SessionID: m.sessionID, SessionPath: m.sessionPath, Cwd: m.cwd}
+		current := chatSessionInfo{
+			SessionID:     m.sessionID,
+			SessionPath:   m.sessionPath,
+			Cwd:           m.cwd,
+			Model:         m.model,
+			ThinkingLevel: m.thinkingLevel,
+		}
 		m.mu.Unlock()
 		return client, current, nil
 	}
@@ -2400,6 +2561,8 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	m.sessionID = ""
 	m.sessionPath = ""
 	m.cwd = ""
+	m.model = nil
+	m.thinkingLevel = ""
 	m.running = false
 	m.mu.Unlock()
 
@@ -2444,16 +2607,95 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	m.sessionID = info.SessionID
 	m.sessionPath = info.SessionPath
 	m.cwd = info.Cwd
+	m.model = nil
+	m.thinkingLevel = ""
 	m.running = false
 	m.mu.Unlock()
 
 	go m.consume(client, info)
+	m.syncPiSessionState(client, &info)
 	m.publishBridge("started", map[string]any{
-		"sessionId":   info.SessionID,
-		"sessionPath": info.SessionPath,
-		"cwd":         info.Cwd,
+		"sessionId":     info.SessionID,
+		"sessionPath":   info.SessionPath,
+		"sessionFile":   info.SessionPath,
+		"cwd":           info.Cwd,
+		"model":         info.Model,
+		"thinkingLevel": info.ThinkingLevel,
 	})
 	return client, info, nil
+}
+
+type rpcSessionState struct {
+	SessionFile   string `json:"sessionFile"`
+	SessionID     string `json:"sessionId"`
+	Model         any    `json:"model"`
+	ThinkingLevel string `json:"thinkingLevel"`
+}
+
+func (m *chatManager) syncPiSessionState(client piRPCClient, info *chatSessionInfo) {
+	response, err := m.Command(client, map[string]any{"type": "get_state"}, piGetStateTimeout)
+	if err != nil {
+		if m.server != nil && m.server.logger != nil {
+			m.server.logger.Warn("pi get_state failed", "error", err)
+		}
+		return
+	}
+	state, ok := parseRPCSessionState(response.Raw)
+	if !ok {
+		if m.server != nil && m.server.logger != nil {
+			m.server.logger.Warn("pi get_state returned no data")
+		}
+		return
+	}
+
+	if strings.TrimSpace(info.SessionPath) == "" && strings.TrimSpace(state.SessionFile) != "" {
+		info.SessionPath = cleanSessionPath(state.SessionFile)
+	}
+	if strings.TrimSpace(info.SessionID) == "" {
+		info.SessionID = strings.TrimSpace(state.SessionID)
+	}
+	info.Model = state.Model
+	info.ThinkingLevel = strings.TrimSpace(state.ThinkingLevel)
+
+	m.mu.Lock()
+	if m.client == client {
+		if m.sessionPath == "" {
+			m.sessionPath = info.SessionPath
+		}
+		if m.sessionID == "" {
+			m.sessionID = info.SessionID
+		}
+		m.model = info.Model
+		m.thinkingLevel = info.ThinkingLevel
+	}
+	m.mu.Unlock()
+}
+
+func parseRPCSessionState(raw map[string]any) (rpcSessionState, bool) {
+	data, ok := raw["data"].(map[string]any)
+	if !ok {
+		return rpcSessionState{}, false
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return rpcSessionState{}, false
+	}
+	var state rpcSessionState
+	if err := json.Unmarshal(encoded, &state); err != nil {
+		return rpcSessionState{}, false
+	}
+	return state, true
+}
+
+func cleanSessionPath(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(value); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(value)
 }
 
 func (m *chatManager) resolveTarget(req ChatRequest) (chatSessionInfo, string, error) {
@@ -2538,10 +2780,11 @@ func (m *chatManager) matchesLocked(info chatSessionInfo, key string) bool {
 	if info.SessionID != "" && info.SessionID == m.sessionID {
 		return true
 	}
-	return info.SessionID == "" &&
-		info.SessionPath == "" &&
-		info.Cwd != "" &&
-		sameLocalPath(info.Cwd, m.cwd)
+	if info.SessionID == "" && info.SessionPath == "" {
+		// Brand new conversation: never reuse an existing session even if cwd matches.
+		return false
+	}
+	return false
 }
 
 func sameLocalPath(left, right string) bool {
