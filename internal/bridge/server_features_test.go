@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,6 +286,58 @@ func TestSessionDetailPaginatesTurns(t *testing.T) {
 	}
 	if len(nextPayload.Turns) != 5 || nextPayload.Turns[4].User != "question 20" {
 		t.Fatalf("next page: len=%d last=%q", len(nextPayload.Turns), nextPayload.Turns[len(nextPayload.Turns)-1].User)
+	}
+}
+
+func TestSessionDetailRejectsUnknownBeforeCursor(t *testing.T) {
+	root := t.TempDir()
+	sessionsDir := filepath.Join(root, "sessions")
+	projectDir := filepath.Join(root, "project")
+	agentDir := filepath.Join(root, "agent")
+	for _, path := range []string{projectDir, agentDir} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := "88888888-8888-7888-8888-888888888888"
+	filePath := filepath.Join(sessionsDir, "project", "session.jsonl")
+	now := time.Date(2026, 12, 24, 4, 0, 0, 0, time.UTC)
+	lines := []string{
+		sessionTestLine("session", map[string]any{
+			"version": 3, "id": id, "timestamp": now.Format(time.RFC3339Nano), "cwd": projectDir,
+		}),
+	}
+	for i := 0; i < 5; i++ {
+		userID := fmt.Sprintf("u%d", i+1)
+		assistantID := fmt.Sprintf("a%d", i+1)
+		lines = append(lines,
+			sessionTestMessageLine(userID, id, "user", fmt.Sprintf("question %d", i+1), now.Add(time.Duration(i*2)*time.Second), "", "", nil),
+			sessionTestMessageLine(assistantID, userID, "assistant", fmt.Sprintf("answer %d", i+1), now.Add(time.Duration(i*2+1)*time.Second), "model-a", "test", nil),
+		)
+	}
+	writeTestSessionLines(t, filePath, lines...)
+	store, err := session.NewStore(session.StoreOptions{SessionsDir: sessionsDir})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	if err := store.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	server := &Server{config: config.NewStore(agentDir), sessions: store}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/detail?id="+url.QueryEscape(id)+"&limit=2&before=missing-cursor", nil)
+	rec := httptest.NewRecorder()
+	server.handleSessionDetail(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown before status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if message, _ := payload["error"].(string); !strings.Contains(message, "before cursor not found") {
+		t.Fatalf("error = %q, want before cursor message", message)
 	}
 }
 
