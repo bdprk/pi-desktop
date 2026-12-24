@@ -5,6 +5,7 @@ const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selec
 const state = structuredClone(initialState);
 const LOCAL_HEATMAP = structuredClone(initialState.heatmapData || []);
 const LS_KEY = ["pi", "desktop", "preview", "settings"].join("-") + "-v2";
+const SKILL_PREFS_KEY = `${LS_KEY}-skills`;
 const FALLBACK_CONTEXT_WINDOW = 200000;
 
 /* -------------------------------------------------------------------------- */
@@ -225,7 +226,7 @@ const STRINGS = {
   noFiles: ["暂无改动文件", "No changed files"],
   noDiff: ["暂无 Diff 内容", "No diff available"],
   fileChanged: ["已定位到 {path}", "Focused {path}"],
-  revealFile: ["在资源管理器中定位", "Reveal in File Explorer"],
+  revealFile: ["在资源管理器中打开", "Open in File Explorer"],
   openFileLocally: ["在本地打开", "Open locally"],
   copyAbsolutePath: ["复制绝对路径", "Copy absolute path"],
   pathCopied: ["已复制绝对路径", "Absolute path copied"],
@@ -808,6 +809,7 @@ function normalizeFile(input, extras = {}) {
   return {
     path,
     diff,
+    absPath: raw.absPath || "",
     additions: Number.isFinite(Number(raw.additions ?? raw.added ?? raw.linesAdded ?? extras.additions))
       ? Number(raw.additions ?? raw.added ?? raw.linesAdded ?? extras.additions)
       : stats.additions,
@@ -1034,13 +1036,95 @@ function normalizeSkills(raw) {
     source = Object.entries(raw).map(([id, value]) => ({ id, ...(typeof value === "object" ? value : { desc: String(value) }) }));
   }
   return source.map((item, index) => {
-    if (typeof item === "string") return { id: item, desc: "", enabled: true };
+    if (typeof item === "string") {
+      return { id: item, name: item, desc: "", path: "", dir: "", enabled: true };
+    }
+    const path = String(item.path || item.file || "");
+    const dir = String(item.dir || item.directory || (path && !/\.md$/i.test(path) ? path : "") || "");
     return {
       id: String(item.id || item.name || `skill_${index + 1}`),
+      name: String(item.name || item.id || ""),
       desc: item.desc || item.description || "",
+      path,
+      dir,
+      scope: item.scope || "",
       enabled: item.enabled !== false
     };
   });
+}
+
+function loadSkillEnabledOverrides() {
+  try {
+    const raw = localStorage.getItem(SKILL_PREFS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function skillOverrideKey(skill) {
+  return String(skill?.path || skill?.dir || skill?.id || "");
+}
+
+function applySkillEnabledOverrides(skills) {
+  const overrides = loadSkillEnabledOverrides();
+  for (const skill of skills || []) {
+    const override = overrides[skillOverrideKey(skill)];
+    if (typeof override === "boolean") skill.enabled = override;
+    else if (typeof skill.enabled !== "boolean") skill.enabled = true;
+  }
+  return skills;
+}
+
+function saveSkillEnabledOverride(skill, enabled) {
+  const overrides = loadSkillEnabledOverrides();
+  const key = skillOverrideKey(skill);
+  if (key) overrides[key] = Boolean(enabled);
+  try {
+    localStorage.setItem(SKILL_PREFS_KEY, JSON.stringify(overrides));
+  } catch {
+    // Keep the in-memory skill.enabled state when localStorage is unavailable.
+  }
+}
+
+function skillGroupName(skill) {
+  const rawDir = String(skill?.dir || "").trim();
+  const source = String(skill?.path || rawDir || "").replace(/\\/g, "/").trim();
+  const fallbackLabel = state.language === "en" ? "Other" : "其他";
+  if (!source) return fallbackLabel;
+  const parts = source.split("/").filter(Boolean);
+  const lower = parts.map((part) => part.toLowerCase());
+  const magpieIndex = lower.lastIndexOf("magpie-skills");
+  if (magpieIndex !== -1) return parts[magpieIndex];
+  const knownRoots = [
+    [".pi", "agent", "skills"],
+    [".agents", "skills"],
+    [".claude", "skills"],
+    [".codex", "skills"]
+  ];
+  for (const sequence of knownRoots) {
+    for (let i = 0; i <= lower.length - sequence.length; i++) {
+      if (sequence.every((segment, offset) => lower[i + offset] === segment)) {
+        return parts.slice(i, i + sequence.length).join("/");
+      }
+    }
+  }
+  const skillsIndex = lower.lastIndexOf("skills");
+  if (skillsIndex !== -1) {
+    let start = skillsIndex;
+    while (start > 0 && parts[start - 1].startsWith(".")) start--;
+    const tail = parts.slice(start, skillsIndex + 1);
+    if (tail.length > 1) return tail.join("/");
+    return parts.slice(Math.max(0, skillsIndex - 1), skillsIndex + 1).join("/");
+  }
+  const dirParts = String(rawDir || source)
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "")
+    .split("/")
+    .filter(Boolean);
+  if (/\.md$/i.test(dirParts[dirParts.length - 1] || "")) dirParts.pop();
+  return dirParts[dirParts.length - 2] || dirParts[dirParts.length - 1] || fallbackLabel;
 }
 
 function ensureState() {
@@ -1088,7 +1172,7 @@ function ensureState() {
   state.modelIndex = Math.min(state.modelIndex, state.models.length - 1);
   state.mcpServers = normalizeMcpServers(state.mcpServers || []);
   state.extensions = normalizeExtensions(state.extensions || []);
-  state.allSkills = normalizeSkills(state.allSkills || []);
+  state.allSkills = applySkillEnabledOverrides(normalizeSkills(state.allSkills || []));
   state.files = normalizeFiles(state.files || []);
 
   for (const conversation of state.conversations) {
@@ -1361,7 +1445,7 @@ function applyBootstrap(raw) {
   const mcpRaw = root.mcpServers || root.mcp || root.mcpConfig;
   if (mcpRaw) state.mcpServers = normalizeMcpServers(mcpRaw);
   if (root.extensions) state.extensions = normalizeExtensions(root.extensions);
-  if (root.skills) state.allSkills = normalizeSkills(root.skills);
+  if (root.skills) state.allSkills = applySkillEnabledOverrides(normalizeSkills(root.skills));
   if (Array.isArray(root.heatmap)) {
     state.heatmapCache.total = normalizeHeatmapDays(root.heatmap);
   } else if (root.heatmap?.days) {
@@ -1816,11 +1900,11 @@ function projectForConversation(conversation) {
   return state.projects.find((project) => projectMatchesConversation(conversation, project)) || null;
 }
 
-function absoluteFilePath(filePath, conversation = activeConv()) {
+function absoluteFilePath(filePath, conversation = activeConv(), rootDir = "") {
   const rawPath = String(filePath || "").trim();
   if (!rawPath || isAbsoluteLocalPath(rawPath)) return rawPath;
   const project = projectForConversation(conversation);
-  const root = String(project?.path || conversation?.cwd || conversation?.projectPath || "").trim();
+  const root = String(rootDir || conversation?.repoRoot || project?.path || conversation?.cwd || conversation?.projectPath || "").trim();
   if (!root) return rawPath;
   const separator = root.includes("\\") || /^[A-Za-z]:/.test(root) ? "\\" : "/";
   const normalizedRoot = separator === "\\" ? root.replace(/\//g, "\\") : root.replace(/\\/g, "/");
@@ -1893,36 +1977,97 @@ async function runFileLocationAction(action, absolutePath) {
   }
 }
 
-function openFileContextMenu(filePath, clientX, clientY, conversation = activeConv()) {
+function openFileContextMenu(filePath, clientX, clientY, conversation = activeConv(), explicitAbsPath = "") {
   const menu = $("fileCtxMenu");
   if (!menu) return;
-  const absolutePath = absoluteFilePath(filePath, conversation);
+  const absolutePath = explicitAbsPath && isAbsoluteLocalPath(explicitAbsPath)
+    ? explicitAbsPath
+    : (isAbsoluteLocalPath(filePath) ? String(filePath) : absoluteFilePath(filePath, conversation));
   const convMenu = $("convCtxMenu");
   if (convMenu) convMenu.hidden = true;
   closePopovers();
   menu.innerHTML = `
-    <div class="ctx-menu-path" title="${escapeAttr(absolutePath)}">${escapeHtml(absolutePath)}</div>
-    <div class="ctx-menu-sep"></div>
-    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="reveal"><span>${t("revealFile")}</span></button>
-    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="open"><span>${t("openFileLocally")}</span></button>
-    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="copy"><span>${t("copyAbsolutePath")}</span></button>`;
+    <button class="ctx-menu-item" type="button" role="menuitem" data-file-act="reveal" title="${escapeAttr(absolutePath)}"><span>${t("revealFile")}</span></button>`;
   menu.hidden = false;
   const rect = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
-  menu.querySelectorAll("[data-file-act]").forEach((button) => {
-    button.onclick = async () => {
-      const action = button.dataset.fileAct;
+  const revealBtn = menu.querySelector('[data-file-act="reveal"]');
+  if (revealBtn) {
+    revealBtn.onclick = async (event) => {
+      event.stopPropagation();
       menu.hidden = true;
-      if (action === "copy") {
-        const copied = await copyText(absolutePath);
-        showToast(copied ? t("pathCopied") : t("fileActionFailed", { message: "clipboard" }), copied ? "success" : "danger", 1500);
-      } else {
-        await runFileLocationAction(action, absolutePath);
-      }
+      await API.request("/api/files/reveal", {
+        method: "POST",
+        timeout: 5000,
+        body: {
+          path: absolutePath,
+          filePath: absolutePath,
+          absolutePath
+        }
+      }).catch((error) => {
+        showToast(t("fileActionFailed", { message: error?.message || String(error) }), "danger", 2200);
+      });
     };
-  });
-  menu.querySelector("[role='menuitem']")?.focus({ preventScroll: true });
+  }
+  revealBtn?.focus({ preventScroll: true });
+}
+
+function cleanFilePathCandidate(value) {
+  let text = String(value || "").trim();
+  text = text.replace(/^[\s"'“”‘’`*([{<]+/, "").replace(/[\s"'“”‘’`*)}\]>,.;:!?，。、：；！？]+$/, "");
+  text = text.replace(/:\d+(?::\d+)?$/, "");
+  return text;
+}
+
+function looksLikeFilePath(value) {
+  const text = cleanFilePathCandidate(value);
+  if (!text || text.length > 320 || /\s/.test(text)) return false;
+  if (/^(https?:|mailto:|tel:|data:|javascript:|file:\/\/)/i.test(text)) return false;
+  if (isAbsoluteLocalPath(text)) return text.length > 3 && !/[\\/]$/.test(text);
+  if (/[\\/]/.test(text)) {
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(text) && !/\.(js|ts|tsx|jsx|go|py|rs|css|json|md|vue|html?)$/i.test(text)) return false;
+    return !/[\\/]$/.test(text) && text.split(/[\\/]/).pop().length > 0;
+  }
+  const extMatch = text.match(/\.([A-Za-z0-9]{1,10})$/);
+  if (!extMatch || !/^[\w@.+~-]+$/.test(text.slice(0, -extMatch[0].length))) return false;
+  return !/^(com|cn|net|org|io|dev|ai|app|co|me|us|cc|top|xyz|info)$/i.test(extMatch[1]);
+}
+
+function extractPathAtPoint(clientX, clientY, scopeEl) {
+  let node = null;
+  let offset = 0;
+  if (typeof document.caretRangeFromPoint === "function") {
+    const range = document.caretRangeFromPoint(clientX, clientY);
+    if (range) { node = range.startContainer; offset = range.startOffset; }
+  } else if (typeof document.caretPositionFromPoint === "function") {
+    const position = document.caretPositionFromPoint(clientX, clientY);
+    if (position) { node = position.offsetNode; offset = position.offset; }
+  }
+  const readAround = (target, pos) => {
+    if (!target || target.nodeType !== 3) return "";
+    const text = target.textContent || "";
+    const clamped = Math.max(0, Math.min(text.length, pos));
+    const isBoundary = (ch) => !ch || /[\s"'“”‘’`*<>|\[\](){}，。、：；！？,;!?]/.test(ch);
+    let start = clamped;
+    let end = clamped;
+    while (start > 0 && !isBoundary(text[start - 1])) start--;
+    while (end < text.length && !isBoundary(text[end])) end++;
+    return text.slice(start, end);
+  };
+  const fromCaret = cleanFilePathCandidate(readAround(node, offset));
+  if (looksLikeFilePath(fromCaret)) return fromCaret;
+  const codeEl = scopeEl?.closest?.("code, a");
+  if (codeEl) {
+    const raw = String(codeEl.textContent || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const matches = raw.flatMap((line) => line.match(/(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w@.+-]+(?:[\\/][\w@.+-]+)+(?::\d+)?/g) || []);
+    const candidate = matches.find((item) => looksLikeFilePath(item)) || cleanFilePathCandidate(codeEl.textContent);
+    if (looksLikeFilePath(candidate)) return candidate;
+  }
+  const container = scopeEl?.closest?.("p, li, pre, blockquote, div") || scopeEl;
+  const tokens = (container?.textContent || "").match(/(?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|[\w@.-]+[\\/])[^\s"'“”‘’`<>()[\]{}，。、：；！？]+/g) || [];
+  const candidates = tokens.map(cleanFilePathCandidate).filter(looksLikeFilePath);
+  return candidates[0] || "";
 }
 
 function renderMessages() {
@@ -2072,21 +2217,34 @@ function renderMessages() {
         openReview(conversation, files);
       };
       section.querySelectorAll(".files-changed-row").forEach((row) => {
-        row.onclick = () => openReview(conversation, files, row.dataset.file);
+        row.onclick = () => {
+          const match = files.find((file) => (file.absPath || file.path) === row.dataset.file);
+          openReview(conversation, files, match?.path || row.dataset.file);
+        };
         row.oncontextmenu = (event) => {
           event.preventDefault();
           event.stopPropagation();
-          openFileContextMenu(row.dataset.file, event.clientX, event.clientY, conversation);
+          openFileContextMenu(row.dataset.file, event.clientX, event.clientY, conversation, row.dataset.file);
         };
       });
       card.oncontextmenu = (event) => {
-        const targetPath = event.target.closest(".files-changed-row")?.dataset.file || files[0]?.path;
+        const rowFile = event.target.closest(".files-changed-row")?.dataset.file;
+        const match = files.find((file) => (file.absPath || file.path) === rowFile);
+        const targetPath = rowFile ? (match?.absPath || match?.path || rowFile) : (files[0]?.absPath || files[0]?.path);
         if (!targetPath) return;
         event.preventDefault();
         event.stopPropagation();
-        openFileContextMenu(targetPath, event.clientX, event.clientY, conversation);
+        openFileContextMenu(targetPath, event.clientX, event.clientY, conversation, match?.absPath || files[0]?.absPath || "");
       };
     }
+    section.addEventListener("contextmenu", (event) => {
+      if (event.target.closest(".files-changed-card, a[href^='http://'], a[href^='https://']")) return;
+      const filePath = extractPathAtPoint(event.clientX, event.clientY, event.target);
+      if (!filePath) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openFileContextMenu(filePath, event.clientX, event.clientY, conversation);
+    });
     section.querySelector('[data-mact="copy"]').onclick = async () => {
       await copyText(turn.reply || "");
       showToast(t("copied"), "success", 1400);
@@ -2106,7 +2264,11 @@ function renderMessages() {
 
 function openReview(conversation, files, path) {
   const normalized = normalizeFiles(files || []);
-  state.reviewFiles = { conversationId: conversation.id, files: normalized };
+  const sourceTurn = (conversation.turns || []).find((turn) =>
+    Array.isArray(turn.files) && turn.files.length === (files || []).length
+      && turn.files.every((file, index) => (file.path || file) === (files || [])[index]?.path)
+  );
+  state.reviewFiles = { conversationId: conversation.id, turnId: sourceTurn?.id || null, files: normalized };
   state.activeFilePath = path || normalized[0]?.path || null;
   $("app").classList.remove("right-collapsed");
   renderRightPanel();
@@ -2141,7 +2303,7 @@ function renderQueue() {
         </span>
         <button class="queue-btn" type="button" data-qact="delete" data-tt-key="queueDelete">${t("queueDelete")}</button>
       </span>`;
-    row.querySelector('[data-qact="steer"]').onclick = () => steerQueueItem(index);
+    row.querySelector('[data-qact="steer"]').onclick = () => steerQueueItem(index, item.id);
     row.querySelector('[data-qact="edit"]').onclick = () => {
       const [item] = state.queue.splice(index, 1);
       $("composerInput").value = item.text;
@@ -2173,35 +2335,71 @@ function moveQueueItem(index, delta) {
   renderQueue();
 }
 
-async function steerQueueItem(index) {
-  const item = state.queue[index];
+async function steerQueueItem(index, expectedId) {
+  let item = expectedId ? state.queue.find((entry) => entry.id === expectedId) : state.queue[index];
+  if (!item) item = state.queue[index];
   if (!item) return;
-  state.queue.splice(index, 1);
+  const itemIndex = state.queue.indexOf(item);
   const conversation = state.conversations.find((entry) => entry.id === item.conversationId) || activeConv();
-  if (state.backendOnline) {
-    renderQueue();
-    try {
-      await sendSteer(conversation, item.text, item.attachments || []);
-      showToast(t("steered"), "success", 1400);
-    } catch (error) {
-      state.queue.splice(Math.min(index, state.queue.length), 0, item);
-      renderQueue();
-      showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  state.queue.splice(itemIndex, 1);
+  renderQueue();
+  if (!state.backendOnline) {
+    if (conversation.running) {
+      conversation.runToken = (conversation.runToken || 0) + 1;
+      conversation.running = false;
+      const last = conversation.turns[conversation.turns.length - 1];
+      if (last?.pending) {
+        last.pending = false;
+        if (!last.reply) last.reply = t("interrupted");
+      }
     }
+    dispatchTurn(conversation, item.text, item.attachments || []);
+    renderAll();
+    showToast(t("steered"), "success", 1400);
     return;
   }
-  if (conversation.running) {
-    conversation.runToken = (conversation.runToken || 0) + 1;
-    conversation.running = false;
-    const last = conversation.turns[conversation.turns.length - 1];
-    if (last?.pending) {
-      last.pending = false;
-      if (!last.reply) last.reply = t("interrupted");
+  rememberSteeredMessage(conversation, item.text);
+  try {
+    const response = await API.request("/api/chat/steer", {
+      method: "POST",
+      timeout: 30000,
+      body: buildChatPayload(conversation, item.text, item.attachments || [], {
+        streamingBehavior: "steer"
+      })
+    });
+    syncConversationSession(conversation, response);
+    showToast(t("steered"), "success", 1400);
+  } catch (error) {
+    forgetSteeredMessage(conversation, item.text);
+    if (!state.queue.some((entry) => entry.id === item.id)) {
+      state.queue.splice(Math.min(itemIndex, state.queue.length), 0, item);
     }
+    renderQueue();
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
   }
-  dispatchTurn(conversation, item.text, item.attachments || []);
-  renderAll();
-  showToast(t("steered"), "success", 1400);
+}
+
+function rememberSteeredMessage(conversation, text) {
+  if (!conversation || !text) return;
+  if (!Array.isArray(conversation.recentSteers)) conversation.recentSteers = [];
+  conversation.recentSteers = conversation.recentSteers.filter((entry) => entry.text !== text);
+  conversation.recentSteers.push({ text, at: Date.now() });
+  if (conversation.recentSteers.length > 20) conversation.recentSteers.shift();
+}
+
+function forgetSteeredMessage(conversation, text) {
+  if (!conversation || !Array.isArray(conversation.recentSteers)) return;
+  conversation.recentSteers = conversation.recentSteers.filter((entry) => entry.text !== text);
+}
+
+function consumeSteeredEcho(conversation, text) {
+  if (!conversation || !Array.isArray(conversation.recentSteers)) return false;
+  const now = Date.now();
+  conversation.recentSteers = conversation.recentSteers.filter((entry) => now - entry.at < 60000);
+  const index = conversation.recentSteers.findIndex((entry) => entry.text === text);
+  if (index === -1) return false;
+  conversation.recentSteers.splice(index, 1);
+  return true;
 }
 
 function renderSkills() {
@@ -2246,6 +2444,7 @@ function renderSkills() {
   if (!popover) return;
   const query = (state.skillsSearchQuery || "").trim().toLowerCase();
   const filtered = state.allSkills.filter((skill) => {
+    if (skill.enabled === false) return false;
     if (!query) return true;
     return `${skill.id || ""} ${skill.desc || ""}`.toLowerCase().includes(query);
   });
@@ -2297,6 +2496,7 @@ function renderSkills() {
         <span class="skills-pop-check">${selected ? "✓" : ""}</span>`;
       row.onclick = (event) => {
         event.stopPropagation();
+        if (skill.enabled === false) return;
         if (selected) {
           state.selectedSkills = state.selectedSkills.filter((item) => item !== skill.id);
         } else {
@@ -2403,7 +2603,7 @@ function renderRightPanel() {
     button.oncontextmenu = (event) => {
       event.preventDefault();
       event.stopPropagation();
-      openFileContextMenu(file.path, event.clientX, event.clientY, conversation);
+      openFileContextMenu(file.path, event.clientX, event.clientY, conversation, file.absPath || "");
     };
     body.appendChild(button);
   }
@@ -2852,7 +3052,7 @@ function renderSettingsPane() {
           const path = $("skillPath").value.trim();
           if (!path) { $("skillPath").focus(); return; }
           const id = $("skillName").value.trim() || path.split(/[\\/]/).filter(Boolean).pop();
-          state.allSkills.push({ id, desc: path, enabled: true });
+          state.allSkills.push({ id, name: id, desc: path, path, dir: path, enabled: true });
           state.skillFormOpen = false;
           scheduleSettingsSave();
           renderSettingsPane();
@@ -2861,22 +3061,37 @@ function renderSettingsPane() {
       if (!state.allSkills.length && !state.skillFormOpen) {
         listBody.insertAdjacentHTML("beforeend", `<div class="empty-state">${t("noSkills")}</div>`);
       }
-      state.allSkills.forEach((skill) => {
-        const row = document.createElement("div");
-        row.className = "setting-row";
-        row.innerHTML = `
-          <div style="min-width:0;flex:1">
-            <div style="font-family:var(--mono);font-size:13px;font-weight:600">${escapeHtml(skill.id)}</div>
-            <div class="setting-desc">${escapeHtml(skill.desc || "")}</div>
-          </div>
-          <span data-toggle></span>`;
-        row.querySelector("[data-toggle]").appendChild(createSwitch(state.selectedSkills.includes(skill.id), (value) => {
-          if (value && !state.selectedSkills.includes(skill.id)) state.selectedSkills.push(skill.id);
-          if (!value) state.selectedSkills = state.selectedSkills.filter((item) => item !== skill.id);
-          renderSkills();
-        }));
-        listBody.appendChild(row);
-      });
+      const skillGroups = new Map();
+      for (const skill of state.allSkills) {
+        const group = skillGroupName(skill);
+        if (!skillGroups.has(group)) skillGroups.set(group, []);
+        skillGroups.get(group).push(skill);
+      }
+      let groupIndex = 0;
+      for (const [group, skills] of skillGroups) {
+        const header = document.createElement("div");
+        header.className = `settings-section-title${groupIndex++ > 0 || state.skillFormOpen ? " with-gap" : ""}`;
+        header.dataset.skillGroupHeader = group;
+        header.textContent = `${group} (${skills.length})`;
+        listBody.appendChild(header);
+        for (const skill of skills) {
+          const row = document.createElement("div");
+          row.className = "setting-row";
+          row.dataset.skillGroup = group;
+          row.innerHTML = `
+            <div style="min-width:0;flex:1">
+              <div style="font-family:var(--mono);font-size:13px;font-weight:600">${escapeHtml(skill.id)}</div>
+              <div class="setting-desc" title="${escapeAttr(skill.path || skill.dir || "")}">${escapeHtml(skill.desc || skill.path || "")}</div>
+            </div>
+            <span data-toggle></span>`;
+          row.querySelector("[data-toggle]").appendChild(createSwitch(skill.enabled !== false, (value) => {
+            skill.enabled = Boolean(value);
+            saveSkillEnabledOverride(skill, skill.enabled);
+            renderSkills();
+          }));
+          listBody.appendChild(row);
+        }
+      }
     }
     $("btnAddExtItem").onclick = () => {
       if (sub === "mcp") state.mcpFormOpen = !state.mcpFormOpen;
@@ -3362,9 +3577,10 @@ async function loadSessionDetail(conversation) {
     const detail = await API.request(`/api/sessions/detail?id=${encodeURIComponent(conversation.sessionId)}`, { timeout: 8000 });
     if (!detail || typeof detail !== "object") return;
     if (detail.cwd || detail.projectPath) conversation.cwd = String(detail.cwd || detail.projectPath);
+    if (detail.repoRoot) conversation.repoRoot = String(detail.repoRoot);
     applyContextMetrics(conversation, detail);
     if (!Array.isArray(detail.contextBreakdown)) conversation.contextBreakdown = [];
-    if (Array.isArray(detail.turns)) {
+    if (Array.isArray(detail.turns) && !conversation.running) {
       conversation.turns = detail.turns.map((turn, index) => normalizeTurn({ ...turn, id: turn.id || `turn_${index + 1}` }, index));
     }
     if (Array.isArray(detail.files)) {
@@ -3704,6 +3920,8 @@ function openConvMenu(conversation, anchorEl) {
         const value = await openDialog({ title: t("renamePrompt"), input: true, value: conversation.title });
         if (value && value.trim()) {
           conversation.title = value.trim();
+          conversation.titleChangedManually = true;
+          conversation.titleSummarized = true;
           chatAction("rename", { conversationId: conversation.id, title: conversation.title });
           renderAll();
         }
@@ -4051,7 +4269,19 @@ function applyAssistantMessage(turn, message) {
     turn.thinking = String(turn.thinking || "") + finalThinking;
   }
   mergeTurnTools(turn, extractMessageTools(message));
-  applyUsageMetrics(activeRunTarget()?.conversation || activeConv(), message.usage);
+  applyUsageMetrics(activeRunTarget()?.conversation || activeConv(), message.usage, { streaming: true });
+  if (activeRun && message.usage && typeof message.usage === "object") {
+    const usage = message.usage.usage && typeof message.usage.usage === "object" ? message.usage.usage : message.usage;
+    const output = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens);
+    if (output != null && output > 0) {
+      activeRun.completedOutputTokens = (Number(activeRun.completedOutputTokens) || 0) + output;
+      activeRun.partialMessageOutput = 0;
+    }
+    activeRun.lastMessageEndKey = String(message.timestamp || message.id || `end_${activeRun.completedMessageCount = (activeRun.completedMessageCount || 0) + 1}`);
+  } else if (activeRun) {
+    activeRun.completedMessageCount = (activeRun.completedMessageCount || 0) + 1;
+    activeRun.lastMessageEndKey = `end_${activeRun.completedMessageCount}`;
+  }
 }
 
 function modelContextWindow(provider = "", model = "") {
@@ -4068,10 +4298,43 @@ function modelContextWindow(provider = "", model = "") {
   return Number(match?.contextWindow) || FALLBACK_CONTEXT_WINDOW;
 }
 
-function applyUsageMetrics(conversation, rawUsage) {
+function formatTokenSpeed(value) {
+  const speed = Math.max(0, Number(value) || 0);
+  return `${speed >= 100 ? Math.round(speed) : Math.round(speed * 10) / 10} token/s`;
+}
+
+function estimateOutputTokens(chars) {
+  return Math.max(0, Number(chars) || 0) / 4;
+}
+
+function updateLiveTokenSpeed(conversation, run, now = performance.now()) {
+  if (!conversation || !run?.firstTokenAt) return;
+  const elapsed = Math.max(0.1, (now - run.firstTokenAt) / 1000);
+  conversation.metrics = conversation.metrics || {};
+  conversation.metrics.tps = formatTokenSpeed(estimateOutputTokens(run.streamChars) / elapsed);
+}
+
+function recordStreamDelta(conversation, run, deltaText) {
+  if (!conversation || !run || !deltaText) return;
+  const text = String(deltaText);
+  if (!text.length) return;
+  const now = performance.now();
+  conversation.metrics = conversation.metrics || {};
+  if (!run.firstTokenAt) {
+    run.firstTokenAt = now;
+    run.ttftSeconds = Math.max(0, (now - run.startedAt) / 1000);
+    conversation.metrics.ttft = `${run.ttftSeconds.toFixed(1)}s`;
+  }
+  run.streamChars = (Number(run.streamChars) || 0) + text.length;
+  updateLiveTokenSpeed(conversation, run, now);
+  if (conversation.id === state.activeConvId) renderTopbar();
+}
+
+function applyUsageMetrics(conversation, rawUsage, options = {}) {
   if (!conversation || !rawUsage || typeof rawUsage !== "object") return;
   const usage = rawUsage.usage && typeof rawUsage.usage === "object" ? rawUsage.usage : rawUsage;
-  const output = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens) || 0;
+  const rawOutput = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens);
+  const output = rawOutput != null ? Math.max(0, rawOutput) : 0;
   applyContextMetrics(
     conversation,
     rawUsage,
@@ -4079,15 +4342,19 @@ function applyUsageMetrics(conversation, rawUsage) {
     conversation.contextWindow || modelContextWindow(usage.provider || rawUsage.provider, usage.model || rawUsage.model)
   );
   const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
-  if (run?.firstTokenAt) {
-    const elapsed = Math.max(0.001, (performance.now() - run.firstTokenAt) / 1000);
-    conversation.metrics.tps = `${Math.round(output / elapsed)} token/s`;
-  }
   if (run) {
-    conversation.metrics.ttft = `${Math.max(0, (performance.now() - run.startedAt) / 1000).toFixed(1)}s`;
+    if (output > 0) {
+      if (!options.final) run.partialMessageOutput = output;
+      run.lastUsageOutput = output;
+    }
+    if (run.firstTokenAt && run.ttftSeconds != null) {
+      conversation.metrics.ttft = `${run.ttftSeconds.toFixed(1)}s`;
+    }
   }
-  renderTopbar();
-  if (conversation.id === state.activeConvId) renderContextPopover();
+  if (conversation.id === state.activeConvId) {
+    renderTopbar();
+    renderContextPopover();
+  }
 }
 
 function stringifyToolValue(value) {
@@ -4211,6 +4478,8 @@ function handleMessageStart(event) {
   const { conversation, turn } = target;
   const message = event.message;
   if (message?.role === "assistant") {
+    activeRun.messageSeq = (activeRun.messageSeq || 0) + 1;
+    if (!activeRun.usageByMessage) activeRun.usageByMessage = new Map();
     activeRun.replyPrefix = String(turn.reply || "");
     activeRun.messageText = contentText(message.content);
     activeRun.thinkingPrefix = String(turn.thinking || "");
@@ -4226,20 +4495,22 @@ function handleMessageUpdate(event) {
   const target = activeRunTarget();
   if (!target) return;
   const { conversation, turn } = target;
+  const run = activeRun;
   const update = event.assistantMessageEvent || event.update || {};
   const updateType = update.type || event.updateType || "";
   if (updateType === "text_delta" || event.type === "text_delta" || event.text_delta) {
-    const delta = update.delta ?? event.delta ?? event.text_delta ?? "";
+    const delta = (typeof update.delta === "string" ? update.delta : undefined) ?? (typeof event.delta === "string" ? event.delta : undefined) ?? (typeof event.text_delta === "string" ? event.text_delta : undefined) ?? "";
     if (delta) {
-      if (!activeRun.firstTokenAt) activeRun.firstTokenAt = performance.now();
-      activeRun.messageText = String(activeRun.messageText || "") + String(delta);
-      turn.reply = `${activeRun.replyPrefix || ""}${activeRun.messageText}`;
+      recordStreamDelta(conversation, run, delta);
+      run.messageText = String(run.messageText || "") + String(delta);
+      turn.reply = `${run.replyPrefix || ""}${run.messageText}`;
     }
   } else if (updateType === "thinking_delta" || event.type === "thinking_delta" || event.thinking) {
-    const delta = update.delta ?? event.delta ?? event.thinking ?? "";
+    const delta = (typeof update.delta === "string" ? update.delta : undefined) ?? (typeof event.delta === "string" ? event.delta : undefined) ?? (typeof event.thinking === "string" ? event.thinking : undefined) ?? "";
     if (delta) {
-      activeRun.thinkingText = String(activeRun.thinkingText || "") + String(delta);
-      turn.thinking = `${activeRun.thinkingPrefix || ""}${activeRun.thinkingText}`;
+      recordStreamDelta(conversation, run, delta);
+      run.thinkingText = String(run.thinkingText || "") + String(delta);
+      turn.thinking = `${run.thinkingPrefix || ""}${run.thinkingText}`;
     }
   } else if (updateType === "toolcall_start") {
     const toolId = update.id || update.toolCallId || `call_${turn.tools.length + 1}`;
@@ -4262,7 +4533,7 @@ function handleMessageUpdate(event) {
     if (match) match.cmd = summarizeToolCall(tool.name, tool.arguments);
   }
   const usage = event.usage || update.usage;
-  if (usage) applyUsageMetrics(conversation, usage);
+  if (usage) applyUsageMetrics(conversation, usage, { streaming: true });
   scheduleStreamRender(conversation);
 }
 
@@ -4287,9 +4558,13 @@ function handleToolUpdate(event) {
 
 function refreshRightPanelForConversation(conversation) {
   if (!conversation || conversation.id !== state.activeConvId) return;
-  if (state.reviewFiles?.conversationId === conversation.id) state.reviewFiles = null;
   const files = collectConvFiles(conversation);
   if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+  if (state.reviewFiles?.conversationId === conversation.id) {
+    const reviewedTurn = (conversation.turns || []).find((turn) => turn.id === state.reviewFiles.turnId);
+    if (reviewedTurn) state.reviewFiles.files = normalizeFiles(reviewedTurn.files);
+    else state.reviewFiles = null;
+  }
   renderRightPanel();
 }
 
@@ -4307,19 +4582,20 @@ function handleToolEnd(event) {
 }
 
 function handleQueueUpdate(event) {
-  const conversation = activeRunTarget()?.conversation || activeConv();
+  const conversation = resolveEventConversation(event) || activeRunTarget()?.conversation || activeConv();
   if (!conversation) return;
   const existing = state.queue.filter((item) => item.conversationId === conversation.id);
-  const steering = Array.isArray(event.steering) ? event.steering : [];
+  const steering = Array.isArray(event.steering) ? event.steering.map((text) => String(text)) : [];
+  for (const text of steering) consumeSteeredEcho(conversation, text);
   const followUp = Array.isArray(event.followUp) ? event.followUp : [];
-  const next = [...steering, ...followUp].map((text, index) => {
-    const match = existing.find((item) => item.text === text);
+  const next = followUp.map((text, index) => {
+    const match = existing.find((item) => item.text === text && !steering.includes(item.text));
     return {
       id: match?.id || `q_backend_${Date.now()}_${index}`,
       conversationId: conversation.id,
       text: String(text),
       attachments: match?.attachments || [],
-      steering: index < steering.length
+      steering: false
     };
   });
   state.queue = state.queue.filter((item) => item.conversationId !== conversation.id).concat(next);
@@ -4329,22 +4605,62 @@ function handleQueueUpdate(event) {
 function handleAgentEnd(event) {
   const target = activeRunTarget();
   if (!target) return;
+  const run = activeRun;
   const messages = Array.isArray(event.messages) ? event.messages : [];
+  const assistantMessages = messages.filter((message) => message?.role === "assistant");
   const lastAssistant = [...messages].reverse().find((message) => message?.role === "assistant");
-  if (lastAssistant) {
+  if (lastAssistant && run) {
     const text = contentText(lastAssistant.content);
-    if (text && text !== activeRun.messageText) {
+    const alreadyEndedCurrent = Boolean(run.lastMessageEndKey)
+      && run.lastMessageEndKey === String(lastAssistant.timestamp || lastAssistant.id || run.lastMessageEndKey);
+    const alreadyEndedMessage = (run.completedMessageCount || 0) > 0 && text
+      && String(target.turn.reply || "").endsWith(text)
+      && !run.messageText;
+    if (text && text !== run.messageText && !alreadyEndedMessage) {
       const currentReply = String(target.turn.reply || "");
-      const partial = String(activeRun.messageText || "");
-      activeRun.replyPrefix = partial && currentReply.endsWith(partial)
+      const partial = String(run.messageText || "");
+      run.replyPrefix = partial && currentReply.endsWith(partial)
         ? currentReply.slice(0, currentReply.length - partial.length)
         : currentReply;
-      activeRun.messageText = text;
+      run.messageText = text;
       applyAssistantMessage(target.turn, lastAssistant);
     }
-    if (lastAssistant.usage) applyUsageMetrics(target.conversation, lastAssistant.usage);
+    let messagesOutput = 0;
+    let hasMessageUsage = false;
+    for (const item of assistantMessages) {
+      const u = item.usage?.usage || item.usage;
+      const out = u ? finiteNumber(u.output, u.outputTokens, u.output_tokens) : null;
+      if (out != null && out > 0) {
+        messagesOutput += out;
+        hasMessageUsage = true;
+      }
+    }
+    const eventUsage = event.usage?.usage || event.usage;
+    const eventOutput = eventUsage ? finiteNumber(eventUsage.output, eventUsage.outputTokens, eventUsage.output_tokens) : null;
+    if (hasMessageUsage) run.totalOutputTokens = messagesOutput;
+    else if (eventOutput != null && eventOutput > 0) run.totalOutputTokens = eventOutput;
+    run.usageEndedAt = performance.now();
   }
+  if (event.usage) applyUsageMetrics(target.conversation, event.usage, { final: true });
+  calibrateFinalTokenSpeed(target.conversation, run);
   scheduleStreamRender(target.conversation);
+}
+
+function calibrateFinalTokenSpeed(conversation, run) {
+  if (!conversation || !run?.firstTokenAt) return;
+  const completed = Number(run.completedOutputTokens) || 0;
+  const inFlight = Number(run.partialMessageOutput) || 0;
+  const totalOutput = finiteNumber(run.totalOutputTokens, completed + inFlight, run.lastUsageOutput);
+  conversation.metrics = conversation.metrics || {};
+  if (run.ttftSeconds != null) conversation.metrics.ttft = `${run.ttftSeconds.toFixed(1)}s`;
+  if (totalOutput != null && totalOutput > 0) {
+    const endedAt = run.usageEndedAt || performance.now();
+    run.usageEndedAt = endedAt;
+    const elapsed = Math.max(0.05, (endedAt - run.firstTokenAt) / 1000);
+    conversation.metrics.tps = formatTokenSpeed(totalOutput / elapsed);
+    run.usageOutputTotal = totalOutput;
+    run.tpsFinalized = true;
+  }
 }
 
 function resolveEventConversation(event = {}) {
@@ -4374,24 +4690,225 @@ function handleUsageEvent(event) {
 function handleWorkspaceDiff(event) {
   const conversation = resolveEventConversation(event);
   if (!conversation) return;
-  if (event.cwd) conversation.cwd = String(event.cwd);
+  if (event.status === "unavailable") return;
   const rawFiles = Array.isArray(event.files)
     ? event.files
     : Array.isArray(event.changedFiles)
-      ? event.changedFiles
+      ? (typeof event.changedFiles === "number" ? null : event.changedFiles)
       : null;
   if (!rawFiles) return;
+  const rootDir = String(event.repoRoot || event.cwd || "");
+  if (rootDir) conversation.repoRoot = rootDir;
+  if (event.cwd) conversation.cwd = String(event.cwd);
   const files = normalizeFiles(rawFiles);
+  for (const file of files) file.absPath = absoluteFilePath(file.path, conversation, rootDir);
   conversation.files = files;
+  conversation.diffRevision = Date.now();
+  conversation.lastWorkspaceFiles = rawFiles;
+  conversation.lastWorkspaceRoot = rootDir;
+  if (conversation.awaitingWorkspaceTurn) {
+    const pendingTurn = conversation.awaitingWorkspaceTurn;
+    conversation.awaitingWorkspaceTurn = null;
+    applySettledTurnFiles(conversation, pendingTurn, rawFiles, rootDir);
+    return;
+  }
   const byPath = new Map(files.map((file) => [file.path, file]));
   for (const turn of conversation.turns || []) {
     if (!Array.isArray(turn.files)) continue;
     turn.files = turn.files.map((file) => byPath.get(file.path) || file);
   }
-  if (state.reviewFiles?.conversationId === conversation.id) state.reviewFiles = null;
   if (conversation.id === state.activeConvId) {
-    if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
-    renderRightPanel();
+    if (state.reviewFiles?.conversationId === conversation.id && state.reviewFiles.turnId) {
+      const reviewedTurn = (conversation.turns || []).find((turn) => turn.id === state.reviewFiles.turnId);
+      if (reviewedTurn?.files?.length) {
+        state.reviewFiles.files = normalizeFiles(reviewedTurn.files);
+        renderRightPanel();
+      } else {
+        state.reviewFiles = null;
+        renderRightPanel();
+      }
+    } else {
+      if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+      renderRightPanel();
+    }
+  }
+}
+
+function applySettledTurnFiles(conversation, turn, rawFiles, rootDir = "") {
+  if (!turn || !Array.isArray(rawFiles)) return false;
+  const files = normalizeFiles(rawFiles);
+  for (const file of files) {
+    file.absPath = absoluteFilePath(file.path, conversation, rootDir || conversation.repoRoot || "");
+  }
+  turn.files = files;
+  turn.diffAppliedAt = Date.now();
+  if (rootDir) conversation.repoRoot = rootDir;
+  if (state.reviewFiles?.conversationId === conversation.id && state.reviewFiles.turnId === turn.id) {
+    state.reviewFiles.files = normalizeFiles(files);
+  }
+  if (conversation.id === state.activeConvId) {
+    if (state.reviewFiles?.conversationId === conversation.id) {
+      renderRightPanel();
+    } else {
+      refreshRightPanelForConversation(conversation);
+    }
+    renderMessages();
+  }
+  return files.length > 0;
+}
+
+function extractDiffFilesPayload(payload) {
+  if (Array.isArray(payload)) return { files: payload, repoRoot: "" };
+  if (!payload || typeof payload !== "object") return null;
+  const nested = payload.data && typeof payload.data === "object" ? payload.data : null;
+  const diff = payload.diff && typeof payload.diff === "object" ? payload.diff : null;
+  const files = payload.files
+    || (Array.isArray(payload.changedFiles) ? payload.changedFiles : null)
+    || nested?.files
+    || diff?.files
+    || null;
+  if (!Array.isArray(files)) return null;
+  return {
+    files,
+    repoRoot: String(payload.repoRoot || nested?.repoRoot || diff?.repoRoot || "")
+  };
+}
+
+async function fetchTurnWorkspaceDiff(conversation, turn) {
+  if (!conversation || !turn || !state.backendOnline) return;
+  const cwd = String(conversation.cwd || projectForConversation(conversation)?.path || "").trim();
+  const seq = (turn.diffRequestSeq || 0) + 1;
+  turn.diffRequestSeq = seq;
+  if (cwd) {
+    try {
+      const response = await API.request(`/api/workspace/diff?cwd=${encodeURIComponent(cwd)}`, {
+        method: "GET",
+        timeout: 15000
+      });
+      if (turn.diffRequestSeq !== seq) return;
+      const extracted = extractDiffFilesPayload(response);
+      if (extracted) {
+        applySettledTurnFiles(conversation, turn, extracted.files, extracted.repoRoot || cwd);
+        conversation.files = collectConvFiles(conversation);
+        return;
+      }
+    } catch {
+      // Older Go builds do not expose GET /api/workspace/diff; use fallbacks below.
+    }
+  }
+  if (turn.diffRequestSeq !== seq) return;
+  const sid = conversation.sessionId || conversation.id;
+  if (sid && state.backendOnline) {
+    try {
+      const detail = await API.request(`/api/sessions/detail?id=${encodeURIComponent(sid)}`, { timeout: 8000 });
+      if (turn.diffRequestSeq !== seq) return;
+      const extracted = extractDiffFilesPayload(detail);
+      if (extracted) {
+        applySettledTurnFiles(conversation, turn, extracted.files, extracted.repoRoot || detail?.cwd || cwd);
+        conversation.files = collectConvFiles(conversation);
+        return;
+      }
+    } catch {
+      // Keep tool-derived files or the SSE workspace_diff payload when detail fails.
+    }
+  }
+  if (Array.isArray(conversation.lastWorkspaceFiles)) {
+    applySettledTurnFiles(conversation, turn, conversation.lastWorkspaceFiles, conversation.lastWorkspaceRoot || conversation.repoRoot || cwd);
+  } else {
+    conversation.awaitingWorkspaceTurn = turn;
+    setTimeout(() => {
+      if (conversation.awaitingWorkspaceTurn !== turn) return;
+      conversation.awaitingWorkspaceTurn = null;
+      if (Array.isArray(conversation.lastWorkspaceFiles)) {
+        applySettledTurnFiles(conversation, turn, conversation.lastWorkspaceFiles, conversation.lastWorkspaceRoot || conversation.repoRoot || cwd);
+      }
+    }, 2500);
+  }
+}
+
+function applyConversationTitle(conversation, title) {
+  const next = String(title || "").trim();
+  if (!conversation || !next) return false;
+  conversation.title = next;
+  renderSidebar();
+  renderTopbar();
+  return true;
+}
+
+function fallbackSummaryTitle(firstTurn) {
+  const clean = (value) => String(value || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[#*`>_~[\]()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const user = clean(firstTurn?.user);
+  const reply = clean(firstTurn?.reply);
+  const meaningfulUser = user && !/^[0-9\s.,，。!！?？]+$/.test(user) ? user : "";
+  const source = meaningfulUser || reply || user || t("newChat");
+  return source.length > 28 ? `${source.slice(0, 28)}…` : source;
+}
+
+async function requestSessionSummary(conversation) {
+  if (!conversation || conversation.titleSummarizing) return;
+  if (conversation.titleSummarized) return;
+  conversation.titleSummarizing = true;
+  const first = conversation.turns[0];
+  if (!first) {
+    conversation.titleSummarizing = false;
+    return;
+  }
+  let sid = conversation.sessionId || conversation.id;
+  if (!conversation.sessionId && sid.startsWith("c_")) {
+    try {
+      const status = await API.request("/api/chat/status", { timeout: 3000 });
+      const statusSid = status?.sessionId || status?.data?.sessionId || status?.status?.sessionId;
+      if (statusSid) {
+        conversation.sessionId = String(statusSid);
+        sid = conversation.sessionId;
+      }
+    } catch {
+      // Fall back to the known conversation identifier.
+    }
+  }
+  const body = {
+    sessionId: sid,
+    sessionPath: conversation.sessionPath || "",
+    id: sid,
+    user: String(first.user || ""),
+    reply: String(first.reply || "")
+  };
+  try {
+    const response = await API.request("/api/sessions/summarize", {
+      method: "POST",
+      timeout: 15000,
+      body
+    });
+    const title = response?.response?.title
+      || response?.title
+      || response?.data?.response?.title
+      || response?.data?.title;
+    if (title) {
+      applyConversationTitle(conversation, title);
+      conversation.titleSummarized = true;
+      conversation.titleFallbackDone = true;
+      return;
+    }
+  } catch {
+    // Fall through to the immediate local title so every first turn gets a title.
+  } finally {
+    conversation.titleSummarizing = false;
+  }
+  if (!conversation.titleSummarized && !conversation.titleChangedManually) {
+    applyConversationTitle(conversation, fallbackSummaryTitle(first));
+    conversation.titleSummarized = true;
+    conversation.titleFallbackDone = true;
+    if (state.backendOnline && conversation.sessionId) {
+      API.request("/api/sessions/action", {
+        method: "POST",
+        timeout: 5000,
+        body: { action: "rename", sessionId: conversation.sessionId, title: conversation.title }
+      }).catch(() => {});
+    }
   }
 }
 
@@ -4404,11 +4921,10 @@ function handleChatEvent(event) {
     case "bridge_status":
       syncBridgeStatus(event);
       if (event.status === "title_updated" && event.sessionId && event.title) {
-        const conv = state.conversations.find((c) => c.id === event.sessionId || c.sessionId === event.sessionId);
-        if (conv) {
-          conv.title = String(event.title);
-          renderSidebar();
-          renderTopbar();
+        const conv = state.conversations.find((c) => !c.titleChangedManually && (c.id === event.sessionId || c.sessionId === event.sessionId));
+        if (conv && applyConversationTitle(conv, event.title)) {
+          conv.titleSummarized = true;
+          conv.titleFallbackDone = true;
         }
       }
       if (event.status === "exited" && activeRun) {
@@ -4431,6 +4947,10 @@ function handleChatEvent(event) {
       break;
     case "message_update":
       handleMessageUpdate(event);
+      break;
+    case "text_delta":
+    case "thinking_delta":
+      handleMessageUpdate({ ...event, assistantMessageEvent: { type: event.type, delta: event.delta ?? event.text ?? "" } });
       break;
     case "message_end":
       if (event.message?.role === "assistant") {
@@ -4463,20 +4983,24 @@ function handleChatEvent(event) {
       handleAgentEnd(event);
       break;
     case "agent_settled":
+      let settledTurn = null;
+      let conversation = null;
       if (activeRun) {
         const target = activeRunTarget();
         if (target) {
+          conversation = target.conversation;
+          settledTurn = target.turn;
           finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
-          if (state.backendOnline && target.conversation.turns.length <= 2) {
-            const sid = target.conversation.sessionId || target.conversation.id;
-            const first = target.conversation.turns[0];
-            if (sid && first) {
-              API.request("/api/sessions/summarize", {
-                method: "POST",
-                body: { sessionId: sid, user: String(first.user || ""), reply: String(first.reply || "") }
-              }).catch(() => {});
-            }
-          }
+        }
+      }
+      if (state.backendOnline) {
+        conversation = conversation || resolveEventConversation(event) || activeConv();
+        settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
+        if (conversation && settledTurn) {
+          void fetchTurnWorkspaceDiff(conversation, settledTurn);
+        }
+        if (conversation && settledTurn === conversation.turns[0] && !conversation.titleSummarized && !conversation.titleChangedManually) {
+          void requestSessionSummary(conversation);
         }
       }
       break;
@@ -4499,7 +5023,17 @@ function handleChatEvent(event) {
 
 function finalizeActiveRun(conversation, turn, options = {}) {
   if (!conversation) return;
-  const run = activeRun;
+  const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
+  conversation.metrics = conversation.metrics || {};
+  if (run?.firstTokenAt) {
+    calibrateFinalTokenSpeed(conversation, run);
+  }
+  if (options.usage && typeof options.usage === "object" && run) {
+    const u = options.usage.usage || options.usage;
+    const out = finiteNumber(u.output, u.outputTokens, u.output_tokens);
+    if (out != null && out > 0) run.totalOutputTokens = out;
+    calibrateFinalTokenSpeed(conversation, run);
+  }
   conversation.running = false;
   conversation.pending = false;
   if (turn) {
@@ -4650,6 +5184,7 @@ function handleExtensionUIRequest(rawEvent) {
 }
 
 function dispatchTurn(conversation, text, attachments = []) {
+  const startedAt = performance.now();
   const turnId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const turn = {
     id: turnId,
@@ -4677,7 +5212,7 @@ function dispatchTurn(conversation, text, attachments = []) {
   }
   renderSidebar();
   renderTopbar();
-  void requestChatReply(conversation, turn, text, attachments, token);
+  void requestChatReply(conversation, turn, text, attachments, token, startedAt);
 }
 
 function applyLocalReply(conversation, turn, text, startedAt) {
@@ -4697,8 +5232,7 @@ function applyLocalReply(conversation, turn, text, startedAt) {
   conversation.metrics.totalTok = fmtTok((parseInt(String(conversation.metrics.totalTok || "0").replace(/[^\d]/g, ""), 10) || 0) + 640);
 }
 
-async function requestChatReply(conversation, turn, text, attachments, token) {
-  const startedAt = performance.now();
+async function requestChatReply(conversation, turn, text, attachments, token, startedAt = performance.now()) {
   if (!state.backendOnline) {
     await delay(700);
     if (conversation.runToken !== token) return;
@@ -4731,6 +5265,10 @@ async function requestChatReply(conversation, turn, text, attachments, token) {
     thinkingPrefix: String(turn.thinking || ""),
     thinkingText: "",
     firstTokenAt: null,
+    streamChars: 0,
+    ttftSeconds: null,
+    completedOutputTokens: 0,
+    partialMessageOutput: 0,
     started: false
   };
   try {
