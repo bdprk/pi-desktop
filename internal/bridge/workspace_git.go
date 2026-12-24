@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -232,6 +233,25 @@ func buildUntrackedChange(repoRoot, path string) (session.ChangedFile, error) {
 	if info.IsDir() {
 		return file, nil
 	}
+	if info.Size() > maxWorkspacePatchBytes {
+		// Never read a multi-megabyte untracked file into memory just to show a
+		// diff. Count text lines by streaming and omit the patch body.
+		additions, binary, err := countTextFileLines(absolute)
+		if err != nil {
+			return session.ChangedFile{}, fmt.Errorf("scan untracked file %s: %w", path, err)
+		}
+		file.Additions = additions
+		file.Binary = binary
+		if binary {
+			file.Patch = fmt.Sprintf(
+				"diff --git a/%s b/%s\nBinary files /dev/null and b/%s differ\n",
+				path,
+				path,
+				path,
+			)
+		}
+		return file, nil
+	}
 	data, err := os.ReadFile(absolute)
 	if err != nil {
 		return session.ChangedFile{}, fmt.Errorf("read untracked file %s: %w", path, err)
@@ -272,6 +292,50 @@ func buildUntrackedChange(repoRoot, path string) (session.ChangedFile, error) {
 		file.Patch = builder.String()
 	}
 	return file, nil
+}
+
+func countTextFileLines(filePath string) (int, bool, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return 0, false, err
+	}
+	defer file.Close()
+
+	buffer := make([]byte, 64*1024)
+	lines := 0
+	total := 0
+	binary := false
+	lastByte := byte(0)
+	haveData := false
+	for {
+		n, readErr := file.Read(buffer)
+		if n > 0 {
+			chunk := buffer[:n]
+			if !binary && total < 8192 {
+				probe := chunk
+				if remaining := 8192 - total; len(probe) > remaining {
+					probe = probe[:remaining]
+				}
+				if bytes.IndexByte(probe, 0) >= 0 {
+					binary = true
+				}
+			}
+			lines += bytes.Count(chunk, []byte{'\n'})
+			lastByte = chunk[n-1]
+			total += n
+			haveData = true
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return 0, false, readErr
+		}
+	}
+	if haveData && lastByte != '\n' {
+		lines++
+	}
+	return lines, binary, nil
 }
 
 func countTextLines(data []byte) int {
