@@ -813,7 +813,8 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case beforeIndex < 0:
-			start = maxInt(0, len(allTurns)-limit)
+			writeError(w, http.StatusBadRequest, "before cursor not found: "+before)
+			return
 		case beforeIndex == 0:
 			end = 0
 		default:
@@ -1639,8 +1640,8 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(baseBytes, &merged); err != nil {
 			return err
 		}
-		for key, value := range patch {
-			merged[key] = value
+		if err := mergeSettingsPatch(merged, patch); err != nil {
+			return err
 		}
 		mergedBytes, err := json.Marshal(merged)
 		if err != nil {
@@ -1657,11 +1658,6 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	if _, changed := patch["mcpExposure"]; changed {
-		if err := s.config.SetMCPExposure(updated.MCPExposure); err != nil {
-			s.logger.Warn("apply MCP exposure", "error", err)
-		}
 	}
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -2254,6 +2250,10 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
+	if req.sessionID() == "" && req.sessionPath() == "" {
+		writeError(w, http.StatusBadRequest, "sessionId or sessionPath is required")
+		return
+	}
 	message := req.messageText()
 	if strings.TrimSpace(message) == "" {
 		writeError(w, http.StatusBadRequest, "message is required")
@@ -2283,14 +2283,17 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleChatAbort(w http.ResponseWriter, r *http.Request) {
 	var req ChatRequest
-	_ = decodeJSONBody(w, r, &req)
+	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if req.sessionID() == "" && req.sessionPath() == "" {
+		writeError(w, http.StatusBadRequest, "sessionId or sessionPath is required")
+		return
+	}
 	client, _, err := s.chat.ClientFor(req)
 	if err != nil {
-		if req.sessionID() != "" || req.sessionPath() != "" {
-			writeError(w, http.StatusConflict, err.Error())
-		} else {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "aborted": false})
-		}
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	if _, err := s.chat.Command(client, map[string]any{"type": "abort"}, 30*time.Second); err != nil {
@@ -3693,7 +3696,55 @@ func validateSettingsPatch(patch map[string]json.RawMessage) error {
 			return fmt.Errorf("invalid mcpExposure")
 		}
 	}
+	if value, ok := patch["shortcuts"]; ok {
+		var shortcuts map[string]string
+		if err := json.Unmarshal(value, &shortcuts); err != nil {
+			return fmt.Errorf("invalid shortcuts")
+		}
+	}
 	return nil
+}
+
+// mergeSettingsPatch merges patch into base. Top-level objects are merged
+// key-by-key so partial nested updates (for example a single shortcut) do not
+// discard sibling keys from the current settings.
+func mergeSettingsPatch(base, patch map[string]json.RawMessage) error {
+	for key, value := range patch {
+		current, ok := base[key]
+		if !ok {
+			base[key] = value
+			continue
+		}
+		merged, mergeable, err := mergeJSONObjects(current, value)
+		if err != nil {
+			return fmt.Errorf("merge %s: %w", key, err)
+		}
+		if mergeable {
+			base[key] = merged
+			continue
+		}
+		base[key] = value
+	}
+	return nil
+}
+
+func mergeJSONObjects(base, patch json.RawMessage) (json.RawMessage, bool, error) {
+	var baseObject map[string]json.RawMessage
+	if err := json.Unmarshal(base, &baseObject); err != nil || baseObject == nil {
+		return nil, false, nil
+	}
+	var patchObject map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &patchObject); err != nil || patchObject == nil {
+		return nil, false, nil
+	}
+	for key, value := range patchObject {
+		baseObject[key] = value
+	}
+	encoded, err := json.Marshal(baseObject)
+	if err != nil {
+		return nil, false, err
+	}
+	return encoded, true, nil
 }
 
 func rawStringValue(raw map[string]json.RawMessage, keys ...string) string {

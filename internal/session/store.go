@@ -23,6 +23,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bdprk/pi-desktop/internal/config"
 )
 
 const (
@@ -206,7 +208,8 @@ type Heatmap = TokenHeatmap
 
 // StoreOptions configures a Store. Zero values select production defaults.
 type StoreOptions struct {
-	// SessionsDir is the Pi sessions root. Default: ~/.pi/agent/sessions.
+	// SessionsDir is the Pi sessions root. Default: <agent dir>/sessions,
+	// where the agent dir honors PI_CODING_AGENT_DIR / PI_AGENT_DIR.
 	SessionsDir string
 	// StatePath is the desktop metadata/cache sidecar. Default:
 	// <SessionsDir>/.pi-desktop-state.json.
@@ -276,18 +279,20 @@ func New(sessionsDir string) (*Store, error) {
 	return NewStore(StoreOptions{SessionsDir: sessionsDir})
 }
 
-// OpenDefaultStore opens the store rooted at ~/.pi/agent/sessions.
+// OpenDefaultStore opens the store rooted at the Pi agent sessions directory.
 func OpenDefaultStore() (*Store, error) {
 	return NewStore(StoreOptions{})
 }
 
-// DefaultSessionsDir returns Pi's default session directory.
+// DefaultSessionsDir returns Pi's default session directory. It follows the
+// same agent-directory resolution as the pi CLI, honoring PI_CODING_AGENT_DIR
+// and the PI_AGENT_DIR alias before falling back to ~/.pi/agent.
 func DefaultSessionsDir() (string, error) {
-	home, err := os.UserHomeDir()
+	agentDir, err := config.DefaultAgentDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve home directory: %w", err)
+		return "", fmt.Errorf("resolve agent directory: %w", err)
 	}
-	return filepath.Join(home, ".pi", "agent", "sessions"), nil
+	return filepath.Join(agentDir, "sessions"), nil
 }
 
 func normalizeStoreOptions(opts StoreOptions) (StoreOptions, error) {
