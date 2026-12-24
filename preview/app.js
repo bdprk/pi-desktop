@@ -5612,6 +5612,11 @@ const RUN_SCOPED_EVENTS = new Set([
 
 function eventTargetsActiveRun(event) {
   if (!activeRun) return true;
+  const sessionId = String(event.sessionId || event.session_id || "");
+  const sessionPath = String(event.sessionPath || event.session_path || "");
+  if (activeRun.sessionId && sessionId && activeRun.sessionId === sessionId) return true;
+  if (activeRun.sessionPath && sessionPath && sameLocalPath(activeRun.sessionPath, sessionPath)) return true;
+  if ((sessionId || sessionPath) && activeRun.sessionId) return false;
   const conversation = resolveEventConversation(event);
   return !conversation || conversation.id === activeRun.conversationId;
 }
