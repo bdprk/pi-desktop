@@ -2764,8 +2764,7 @@ body .ctx-menu:has(.ctx-menu-path) .ctx-menu-item.danger { color: var(--danger);
 }
 .model-row-check { width: 16px; flex: none; text-align: center; color: var(--accent); font-weight: 700; }
 .model-effort-footer { border-top: 1px solid var(--hairline); margin-top: 4px; padding: 10px 8px 6px; }
-.model-effort-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
-#effortCurLabel { color: var(--accent); font-weight: 600; }
+.model-effort-head { display: flex; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .effort-segments {
   display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px;
   padding: 3px; border-radius: 10px; background: var(--sunken);
