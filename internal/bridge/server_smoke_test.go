@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,12 +69,12 @@ func TestBridgeSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	minimized, maximized, restored, closed := 0, 0, 0, 0
+	var minimized, maximized, restored, closed atomic.Int32
 	server.SetWindowActions(bridge.WindowActions{
-		Minimize: func() { minimized++ },
-		Maximize: func() { maximized++ },
-		Restore:  func() { restored++ },
-		Close:    func() { closed++ },
+		Minimize: func() { minimized.Add(1) },
+		Maximize: func() { maximized.Add(1) },
+		Restore:  func() { restored.Add(1) },
+		Close:    func() { closed.Add(1) },
 	})
 	base, err := server.Start()
 	if err != nil {
@@ -124,8 +125,8 @@ func TestBridgeSmoke(t *testing.T) {
 	}
 
 	status, _ = request("POST", "/api/window/restore", nil)
-	if status != 200 || restored != 1 {
-		t.Fatalf("window restore status=%d restored=%d", status, restored)
+	if status != 200 || restored.Load() != 1 {
+		t.Fatalf("window restore status=%d restored=%d", status, restored.Load())
 	}
 
 	status, models := request("POST", "/api/models", map[string]any{"provider": "smoke", "id": "model-1", "name": "Smoke", "nativeThinking": true})
@@ -153,8 +154,8 @@ func TestBridgeSmoke(t *testing.T) {
 			t.Fatalf("window %s status=%d payload=%v", action, status, payload)
 		}
 	}
-	if minimized != 1 || maximized != 1 || closed != 1 {
-		t.Fatalf("window callbacks min=%d max=%d close=%d", minimized, maximized, closed)
+	if minimized.Load() != 1 || maximized.Load() != 1 || closed.Load() != 1 {
+		t.Fatalf("window callbacks min=%d max=%d close=%d", minimized.Load(), maximized.Load(), closed.Load())
 	}
 
 	resp, err := http.Get(base)

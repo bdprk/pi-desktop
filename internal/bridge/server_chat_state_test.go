@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,14 +71,19 @@ func TestChatLifecycleWaitsForAgentSettledAndPublishesWorkspaceDiff(t *testing.T
 	manager := newChatManager(context.Background(), &Server{})
 	client := newScriptedRPCClient()
 	info := chatSessionInfo{SessionID: "session-1", SessionPath: filepath.Join(repo, "session.jsonl"), Cwd: repo}
+	state := &chatSessionState{
+		key:         sessionKeyFor(info),
+		client:      client,
+		sessionID:   info.SessionID,
+		sessionPath: info.SessionPath,
+		cwd:         info.Cwd,
+		lastActive:  time.Now(),
+	}
 	manager.mu.Lock()
-	manager.client = client
-	manager.sessionID = info.SessionID
-	manager.sessionPath = info.SessionPath
-	manager.cwd = info.Cwd
-	manager.sessionKey = sessionKeyFor(info)
+	manager.sessions[state.key] = state
+	manager.focusedKey = state.key
 	manager.mu.Unlock()
-	go manager.consume(client, info)
+	go manager.consume(client, state, info)
 	defer manager.Close()
 
 	_, events, cancel := manager.Attach(0, true)
@@ -172,11 +178,12 @@ func TestStaleClientEventsDoNotAffectCurrentSession(t *testing.T) {
 	manager := newChatManager(context.Background(), &Server{})
 	current := newScriptedRPCClient()
 	stale := newScriptedRPCClient()
+	currentState := &chatSessionState{key: "current", client: current, lastActive: time.Now()}
 	manager.mu.Lock()
-	manager.client = current
-	manager.sessionKey = "current"
+	manager.sessions[currentState.key] = currentState
+	manager.focusedKey = currentState.key
 	manager.mu.Unlock()
-	go manager.consume(stale, chatSessionInfo{Cwd: t.TempDir()})
+	go manager.consume(stale, &chatSessionState{key: "stale", client: stale}, chatSessionInfo{Cwd: t.TempDir()})
 	defer manager.Close()
 
 	stale.events <- pi.RPCEvent{Type: "agent_start", Raw: map[string]any{"type": "agent_start"}}
@@ -187,8 +194,13 @@ func TestStaleClientEventsDoNotAffectCurrentSession(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		manager.mu.Lock()
-		client := manager.client
-		running := manager.running
+		session := manager.sessions["current"]
+		client := piRPCClient(nil)
+		running := false
+		if session != nil {
+			client = session.client
+			running = session.running
+		}
 		manager.mu.Unlock()
 		if client == current {
 			if running {
@@ -200,6 +212,81 @@ func TestStaleClientEventsDoNotAffectCurrentSession(t *testing.T) {
 			t.Fatal("stale client replaced the current client")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestChatManagerKeepsIndependentPiProcessPerSession(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeSession := func(id string) string {
+		path := filepath.Join(root, id+".jsonl")
+		writeTestSessionLines(t, path, sessionTestLine("session", map[string]any{
+			"version": 3,
+			"id":      id,
+			"cwd":     projectDir,
+		}))
+		return path
+	}
+	firstPath := makeSession("session-one")
+	secondPath := makeSession("session-two")
+
+	manager := newChatManager(context.Background(), &Server{})
+	defer manager.Close()
+	var clients []*scriptedRPCClient
+	manager.startRPC = func(_ context.Context, opts pi.LaunchOptions) (piRPCClient, error) {
+		client := newScriptedRPCClient()
+		clients = append(clients, client)
+		go func() {
+			command := <-client.sent
+			client.events <- pi.RPCEvent{
+				Type:    "response",
+				Command: "get_state",
+				Success: true,
+				Raw: map[string]any{
+					"type":    "response",
+					"id":      command["id"],
+					"command": "get_state",
+					"success": true,
+					"data": map[string]any{
+						"sessionId":   strings.TrimSuffix(filepath.Base(opts.SessionPath), ".jsonl"),
+						"sessionFile": opts.SessionPath,
+					},
+				},
+			}
+		}()
+		return client, nil
+	}
+
+	firstReq := ChatRequest{SessionPath: firstPath}
+	firstClient, firstInfo, err := manager.Ensure(firstReq)
+	if err != nil {
+		t.Fatalf("Ensure first: %v", err)
+	}
+	secondReq := ChatRequest{SessionPath: secondPath}
+	secondClient, secondInfo, err := manager.Ensure(secondReq)
+	if err != nil {
+		t.Fatalf("Ensure second: %v", err)
+	}
+	if firstClient == secondClient || len(clients) != 2 {
+		t.Fatalf("expected two independent pi clients, got %d", len(clients))
+	}
+	if firstInfo.SessionID != "session-one" || secondInfo.SessionID != "session-two" {
+		t.Fatalf("unexpected session ids: first=%q second=%q", firstInfo.SessionID, secondInfo.SessionID)
+	}
+	if got, _, err := manager.ClientFor(firstReq); err != nil || got != firstClient {
+		t.Fatalf("ClientFor(first) = %p, %v; want %p", got, err, firstClient)
+	}
+	if got, _, err := manager.ClientFor(secondReq); err != nil || got != secondClient {
+		t.Fatalf("ClientFor(second) = %p, %v; want %p", got, err, secondClient)
+	}
+	manager.mu.Lock()
+	sessionCount := len(manager.sessions)
+	manager.mu.Unlock()
+	if sessionCount != 2 {
+		t.Fatalf("active pi sessions = %d, want 2", sessionCount)
 	}
 }
 
