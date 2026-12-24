@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,18 @@ func requireRealPi(t *testing.T) {
 	if _, err := piresolve.ResolveExecutable(); err != nil {
 		t.Skipf("pi CLI is not available: %v", err)
 	}
+}
+
+func waitForCounter(t *testing.T, name string, counter *atomic.Int32, want int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if counter.Load() == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s=%d, want %d", name, counter.Load(), want)
 }
 
 func TestBridgeSmoke(t *testing.T) {
@@ -83,11 +96,12 @@ func TestBridgeSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	minimized, maximized, closed := 0, 0, 0
+	var minimized, maximized, restored, closed atomic.Int32
 	server.SetWindowActions(bridge.WindowActions{
-		Minimize: func() { minimized++ },
-		Maximize: func() { maximized++ },
-		Close:    func() { closed++ },
+		Minimize: func() { minimized.Add(1) },
+		Maximize: func() { maximized.Add(1) },
+		Restore:  func() { restored.Add(1) },
+		Close:    func() { closed.Add(1) },
 	})
 	base, err := server.Start()
 	if err != nil {
@@ -148,6 +162,12 @@ func TestBridgeSmoke(t *testing.T) {
 		t.Fatalf("settings status=%d payload=%v", status, settings)
 	}
 
+	status, _ = request("POST", "/api/window/restore", nil)
+	if status != 200 {
+		t.Fatalf("window restore status=%d", status)
+	}
+	waitForCounter(t, "window restored", &restored, 1)
+
 	status, models := request("POST", "/api/models", map[string]any{"provider": "smoke", "id": "model-1", "name": "Smoke", "nativeThinking": true})
 	if status != 200 || models["ok"] != true {
 		t.Fatalf("model create status=%d payload=%v", status, models)
@@ -173,9 +193,9 @@ func TestBridgeSmoke(t *testing.T) {
 			t.Fatalf("window %s status=%d payload=%v", action, status, payload)
 		}
 	}
-	if minimized != 1 || maximized != 1 || closed != 1 {
-		t.Fatalf("window callbacks min=%d max=%d close=%d", minimized, maximized, closed)
-	}
+	waitForCounter(t, "window minimized", &minimized, 1)
+	waitForCounter(t, "window maximized", &maximized, 1)
+	waitForCounter(t, "window closed", &closed, 1)
 
 	resp, err := http.Get(base)
 	if err != nil {
