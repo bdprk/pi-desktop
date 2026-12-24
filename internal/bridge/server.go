@@ -479,6 +479,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/action", s.handleSessionAction)
 	mux.HandleFunc("GET /api/sessions/detail", s.handleSessionDetail)
 	mux.HandleFunc("POST /api/sessions/summarize", s.handleSessionSummarize)
+	mux.HandleFunc("GET /api/workspace/diff", s.handleWorkspaceDiff)
 	mux.HandleFunc("GET /api/projects", s.handleProjects)
 	mux.HandleFunc("POST /api/projects", s.handleProjectCreate)
 	mux.HandleFunc("DELETE /api/projects", s.handleProjectDelete)
@@ -752,7 +753,7 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 		cacheHit = usage.CacheHitRate()
 		contextPct = roundPercentage(float64(totalTokens) / float64(contextWindow) * 100)
 	}
-	if len(turns) > 0 {
+	if len(turns) > 0 && strings.TrimSpace(item.Name) == "" {
 		s.maybeGenerateTitle(item.ID, turns[0].User, turns[0].Reply)
 	}
 	response := sessionDetailResponse{
@@ -769,16 +770,103 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSessionSummarize(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SessionID string `json:"sessionId"`
-		User      string `json:"user"`
-		Reply     string `json:"reply"`
+		SessionID     string `json:"sessionId"`
+		User          string `json:"user"`
+		Reply         string `json:"reply"`
+		UserText      string `json:"userText"`
+		Assistant     string `json:"assistant"`
+		AssistantText string `json:"assistantText"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
-	s.maybeGenerateTitle(req.SessionID, req.User, req.Reply)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "sessionId is required")
+		return
+	}
+	userText := strings.TrimSpace(firstNonEmpty(req.User, req.UserText))
+	assistantText := strings.TrimSpace(firstNonEmpty(req.Reply, req.AssistantText, req.Assistant))
+
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+
+	if s.sessions != nil {
+		if _, ok := s.sessions.Session(sessionID); !ok && (userText == "" || assistantText == "") {
+			s.refreshSessionsBounded(ctx, 1200*time.Millisecond)
+		}
+		if item, ok := s.sessions.Session(sessionID); ok {
+			if userText == "" || assistantText == "" {
+				if detail, err := loadSessionDetail(item.FilePath); err == nil {
+					for _, turn := range detail.Turns {
+						if userText == "" && strings.TrimSpace(turn.User) != "" {
+							userText = strings.TrimSpace(turn.User)
+						}
+						if assistantText == "" && strings.TrimSpace(turn.Reply) != "" {
+							assistantText = strings.TrimSpace(turn.Reply)
+						}
+						if userText != "" && assistantText != "" {
+							break
+						}
+					}
+				}
+			}
+			if userText == "" {
+				userText = strings.TrimSpace(item.FirstMessage)
+			}
+		}
+	}
+
+	title := s.summarizeSessionTitle(ctx, sessionID, userText, assistantText)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"sessionId": sessionID,
+		"title":     title,
+	})
+}
+
+func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
+	cwd := strings.TrimSpace(r.URL.Query().Get("cwd"))
+	if cwd == "" {
+		writeError(w, http.StatusBadRequest, "cwd is required")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	summary, err := workspaceDiff(ctx, cwd)
+	if err != nil || summary == nil {
+		payload := map[string]any{"files": []map[string]any{}}
+		if err != nil {
+			payload["error"] = err.Error()
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
+	}
+	type workspaceDiffFile struct {
+		Path      string `json:"path"`
+		Additions int    `json:"additions"`
+		Deletions int    `json:"deletions"`
+		Diff      string `json:"diff"`
+		Status    string `json:"status,omitempty"`
+	}
+	files := make([]workspaceDiffFile, 0, len(summary.Files))
+	for _, f := range summary.Files {
+		files = append(files, workspaceDiffFile{
+			Path:      f.Path,
+			Additions: f.Additions,
+			Deletions: f.Deletions,
+			Diff:      f.Patch,
+			Status:    f.Status,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"files":        files,
+		"filesChanged": summary.FilesChanged,
+		"additions":    summary.Additions,
+		"deletions":    summary.Deletions,
+		"repoRoot":     summary.RepoRoot,
+	})
 }
 
 type sessionAssistantUsage struct {
