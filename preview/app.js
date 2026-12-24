@@ -5,6 +5,7 @@ const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selec
 const state = structuredClone(initialState);
 const LOCAL_HEATMAP = structuredClone(initialState.heatmapData || []);
 const LS_KEY = ["pi", "desktop", "preview", "settings"].join("-") + "-v2";
+const FALLBACK_CONTEXT_WINDOW = 200000;
 
 /* -------------------------------------------------------------------------- */
 /* i18n                                                                       */
@@ -195,6 +196,10 @@ const STRINGS = {
   ctxMemory: ["记忆 (memlog)", "Memory (memlog)"],
   ctxOther: ["其他", "Other"],
   ctxCache: ["缓存命中率", "Cache hit rate"],
+  ctxTotal: ["总 Token", "Total tokens"],
+  projectEmpty: ["暂无归属会话", "No sessions in this project"],
+  projectSessionCount: ["{count} 个会话", "{count} sessions"],
+  runningTool: ["正在执行 {tool}…", "Running {tool}…"],
   thinkingOff: ["关闭", "Off"],
   thinkingLow: ["低", "Low"],
   thinkingMedium: ["中", "Medium"],
@@ -624,14 +629,153 @@ function chatAction(action, payload = {}) {
 /* State normalization                                                        */
 /* -------------------------------------------------------------------------- */
 
-const DEFAULT_CONTEXT_BREAKDOWN = [
-  { label: "消息", pct: 68.4, color: "#1084fe" },
-  { label: "工具", pct: 16.2, color: "#009957" },
-  { label: "系统提示词", pct: 6.8, color: "#8b5cf6" },
-  { label: "技能", pct: 4.5, color: "#f59e0b" },
-  { label: "记忆 (memlog)", pct: 3.1, color: "#06b6d4" },
-  { label: "其他", pct: 1.0, color: "#9ca3af" }
-];
+const expandedProjectIds = new Set();
+
+function normalizeLocalPath(value) {
+  let normalized = String(value || "").trim().replace(/\\/g, "/");
+  if (!normalized) return "";
+  if (normalized !== "/") normalized = normalized.replace(/\/+$/, "");
+  const windowsPath = /^[a-z]:\//i.test(normalized) || normalized.startsWith("//");
+  return windowsPath ? normalized.toLowerCase() : normalized;
+}
+
+function sameLocalPath(left, right) {
+  const normalizedLeft = normalizeLocalPath(left);
+  const normalizedRight = normalizeLocalPath(right);
+  return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
+}
+
+function projectMatchesConversation(conversation, project) {
+  if (!conversation || !project) return false;
+  const cwd = conversation.cwd || conversation.projectPath || "";
+  return conversation.projectId === project.id
+    || sameLocalPath(cwd, project.path)
+    || sameLocalPath(cwd, project.id);
+}
+
+function findProjectByReference(projectId, cwd, name = "") {
+  const rawId = String(projectId || "").trim();
+  const rawCwd = String(cwd || "").trim();
+  const rawName = String(name || "").trim();
+  return (state.projects || []).find((project) =>
+    (rawId && project.id === rawId)
+    || sameLocalPath(project.id, rawId)
+    || sameLocalPath(project.path, rawId)
+    || sameLocalPath(project.path, rawCwd)
+    || sameLocalPath(project.id, rawCwd)
+    || (rawName && project.name === rawName)
+  ) || null;
+}
+
+function finiteNumber(...values) {
+  for (const value of values) {
+    if (value === null || value === undefined || value === "") continue;
+    const number = Number(value);
+    if (Number.isFinite(number)) return number;
+  }
+  return null;
+}
+
+function clampPercent(value) {
+  const number = finiteNumber(value);
+  return number == null ? 0 : Math.min(100, Math.max(0, number));
+}
+
+function formatPercent(value) {
+  return `${Math.round(clampPercent(value) * 10) / 10}%`;
+}
+
+function normalizeContextBreakdown(input) {
+  if (!Array.isArray(input)) return null;
+  return input.map((part, index) => ({
+    label: String(part?.label || part?.name || `Item ${index + 1}`),
+    pct: clampPercent(part?.pct ?? part?.percent ?? 0),
+    color: String(part?.color || "")
+  }));
+}
+
+function extractContextMetrics(raw = {}, explicitUsage = null, fallbackContextWindow = 0) {
+  const root = raw && typeof raw === "object" ? raw : {};
+  const nestedUsage = root.usage && typeof root.usage === "object" ? root.usage : null;
+  const usage = explicitUsage && typeof explicitUsage === "object"
+    ? explicitUsage
+    : nestedUsage || root;
+  const contextUsage = root.contextUsage && typeof root.contextUsage === "object"
+    ? root.contextUsage
+    : usage.contextUsage && typeof usage.contextUsage === "object"
+      ? usage.contextUsage
+      : {};
+  const input = finiteNumber(usage.input, usage.inputTokens, usage.input_tokens, root.input, root.inputTokens);
+  const output = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens, root.output, root.outputTokens);
+  const cacheRead = finiteNumber(usage.cacheRead, usage.cacheReadTokens, usage.cache_read_tokens, usage.cache_read, root.cacheRead);
+  const cacheWrite = finiteNumber(usage.cacheWrite, usage.cacheWriteTokens, usage.cache_write_tokens, usage.cache_write, root.cacheWrite);
+  const computedTotal = [input, output, cacheRead, cacheWrite].reduce((sum, value) => sum + (value || 0), 0);
+  const totalTokens = finiteNumber(
+    root.totalTokens,
+    root.total_tokens,
+    nestedUsage?.totalTokens,
+    nestedUsage?.total_tokens,
+    usage.totalTokens,
+    usage.total_tokens,
+    usage.total,
+    computedTotal > 0 ? computedTotal : null
+  );
+  let contextPct = finiteNumber(
+    root.contextPct,
+    root.contextPercent,
+    contextUsage.percent,
+    contextUsage.pct,
+    usage.contextPct,
+    usage.contextPercent
+  );
+  const contextWindow = finiteNumber(root.contextWindow, contextUsage.contextWindow, usage.contextWindow)
+    ?? (Number(fallbackContextWindow) || null);
+  const contextTokens = finiteNumber(root.contextTokens, contextUsage.tokens, usage.contextTokens);
+  if (contextPct == null && contextWindow > 0) {
+    const usedTokens = contextTokens ?? totalTokens;
+    if (usedTokens != null) contextPct = (usedTokens / contextWindow) * 100;
+  }
+  let cacheHit = finiteNumber(
+    root.cacheHit,
+    root.cacheHitRate,
+    root.cache_hit_rate,
+    usage.cacheHit,
+    usage.cacheHitRate,
+    usage.cache_hit_rate
+  );
+  const cacheTotal = (input || 0) + (cacheRead || 0) + (cacheWrite || 0);
+  if (cacheHit == null && cacheTotal > 0) cacheHit = ((cacheRead || 0) / cacheTotal) * 100;
+  return {
+    contextPct: contextPct == null ? null : clampPercent(contextPct),
+    cacheHit: cacheHit == null ? null : clampPercent(cacheHit),
+    totalTokens: totalTokens == null ? null : Math.max(0, totalTokens),
+    contextWindow: contextWindow || 0,
+    contextBreakdown: normalizeContextBreakdown(root.contextBreakdown)
+      ?? normalizeContextBreakdown(usage.contextBreakdown)
+  };
+}
+
+function applyContextMetrics(conversation, raw = {}, explicitUsage = null, fallbackContextWindow = 0) {
+  if (!conversation || !raw || typeof raw !== "object") return null;
+  const metrics = extractContextMetrics(raw, explicitUsage, fallbackContextWindow);
+  conversation.metrics = conversation.metrics || {};
+  if (metrics.contextPct != null) conversation.contextPct = metrics.contextPct;
+  if (metrics.cacheHit != null) {
+    conversation.cacheHit = metrics.cacheHit;
+    conversation.metrics.cache = formatPercent(metrics.cacheHit);
+  }
+  if (metrics.totalTokens != null) {
+    conversation.totalTokens = metrics.totalTokens;
+    conversation.metrics.totalTok = fmtTok(metrics.totalTokens);
+  }
+  if (metrics.contextWindow > 0) {
+    conversation.contextWindow = metrics.contextWindow;
+  } else if (metrics.totalTokens > 0 && metrics.contextPct > 0) {
+    conversation.contextWindow = Math.round(metrics.totalTokens / (metrics.contextPct / 100));
+  }
+  if (metrics.contextBreakdown != null) conversation.contextBreakdown = metrics.contextBreakdown;
+  return metrics;
+}
 
 function parseDiffStats(diff) {
   let additions = 0;
@@ -683,10 +827,13 @@ function normalizeTools(input) {
   if (!Array.isArray(input)) return [];
   return input.map((tool, index) => {
     if (typeof tool === "string") {
-      return { ok: true, cmd: tool, time: "", output: "" };
+      return { id: "", name: "", ok: true, running: false, cmd: tool, time: "", output: "" };
     }
     return {
+      id: String(tool.id || tool.toolCallId || ""),
+      name: String(tool.name || tool.toolName || ""),
       ok: tool.ok ?? tool.success ?? tool.status !== "error",
+      running: Boolean(tool.running),
       cmd: tool.cmd || tool.command || tool.name || tool.tool || `tool ${index + 1}`,
       time: tool.time || tool.duration || (tool.durationMs ? fmtShortDuration(tool.durationMs) : ""),
       output: tool.output || tool.result || tool.message || ""
@@ -714,9 +861,11 @@ function normalizeTurn(raw = {}, index = 0) {
 }
 
 function normalizeConversation(raw = {}, index = 0) {
-  const project = (state.projects || []).find((item) =>
-    item.id === raw.projectId || item.path === raw.projectPath || item.name === raw.project
-  );
+  const rawCwd = raw.cwd || raw.projectPath || raw.project_path || "";
+  const rawProjectId = raw.projectId || raw.project_id || "";
+  const project = findProjectByReference(rawProjectId, rawCwd, raw.project);
+  const context = extractContextMetrics(raw);
+  const rawMetrics = raw.metrics && typeof raw.metrics === "object" ? raw.metrics : {};
   let turns = Array.isArray(raw.turns) ? raw.turns.map(normalizeTurn) : [];
   if (!turns.length && Array.isArray(raw.messages)) {
     let current = null;
@@ -738,22 +887,24 @@ function normalizeConversation(raw = {}, index = 0) {
     sessionId: String(raw.sessionId || raw.session_id || ((raw.filePath || raw.sessionPath) && raw.id ? raw.id : "") || ""),
     sessionPath: String(raw.sessionPath || raw.session_path || raw.filePath || raw.file_path || ""),
     parentSessionPath: String(raw.parentSessionPath || raw.parent_session_path || ""),
-    cwd: String(raw.cwd || raw.projectPath || raw.project_path || ""),
+    cwd: String(rawCwd || project?.path || ""),
     lastEntryId: String(raw.lastEntryId || raw.last_entry_id || raw.leafId || ""),
     title: raw.title || raw.name || `Conversation ${index + 1}`,
-    projectId: raw.projectId || project?.id || state.projects?.[0]?.id || null,
+    projectId: project?.id || rawProjectId || null,
     pinned: Boolean(raw.pinned),
     unread: Boolean(raw.unread),
     archived: Boolean(raw.archived),
     running: Boolean(raw.running),
-    contextPct: Number(raw.contextPct ?? raw.contextPercent ?? 12),
-    contextBreakdown: Array.isArray(raw.contextBreakdown) ? raw.contextBreakdown : DEFAULT_CONTEXT_BREAKDOWN,
-    cacheHit: Number(raw.cacheHit ?? raw.cacheHitRate ?? 0),
-    metrics: raw.metrics || {
-      ttft: raw.ttft || "0.0s",
-      tps: raw.tps || "0 token/s",
-      totalTok: raw.totalTokens ? fmtTok(raw.totalTokens) : "0 tok",
-      cache: raw.cacheHitRate != null ? `${raw.cacheHitRate}%` : "0%"
+    contextPct: context.contextPct ?? 0,
+    contextBreakdown: context.contextBreakdown || [],
+    cacheHit: context.cacheHit ?? 0,
+    totalTokens: context.totalTokens ?? 0,
+    contextWindow: context.contextWindow || 0,
+    metrics: {
+      ttft: rawMetrics.ttft || raw.ttft || "0.0s",
+      tps: rawMetrics.tps || raw.tps || "0 token/s",
+      totalTok: context.totalTokens != null ? fmtTok(context.totalTokens) : (rawMetrics.totalTok || "0 tok"),
+      cache: context.cacheHit != null ? formatPercent(context.cacheHit) : (rawMetrics.cache || "0%")
     },
     turns,
     files: normalizeFiles(raw.files)
@@ -782,6 +933,7 @@ function normalizeModel(raw = {}, index = 0) {
     baseUrl: raw.baseUrl || raw.baseURL || "",
     api: raw.api || "openai",
     nativeThink,
+    contextWindow: Number(raw.contextWindow ?? raw.context_window ?? 0) || 0,
     source: raw.source || raw.origin || "",
     efforts,
     effortIdx: Number.isInteger(raw.effortIdx) ? raw.effortIdx : Math.max(0, Math.min(efforts.length - 1, 2))
@@ -1021,9 +1173,11 @@ function makeNewConversation() {
     unread: false,
     archived: false,
     running: false,
-    contextPct: 3,
-    contextBreakdown: [{ label: "系统提示词", pct: 100, color: "#8b5cf6" }],
+    contextPct: 0,
+    contextBreakdown: [],
     cacheHit: 0,
+    totalTokens: 0,
+    contextWindow: 0,
     metrics: { ttft: "0.0s", tps: "0 token/s", totalTok: "0 tok", cache: "0%" },
     turns: [],
     files: []
@@ -1408,11 +1562,26 @@ function renderSidebar() {
   const list = state.projects.map((project, index) => ({ ...project, __index: index }));
   if (state.projectSortMode === "name") list.sort((a, b) => a.name.localeCompare(b.name));
   for (const project of list) {
+    const projectSessions = state.conversations.filter((conversation) =>
+      !conversation.archived && projectMatchesConversation(conversation, project)
+    );
+    const expanded = expandedProjectIds.has(project.id);
+    const group = document.createElement("div");
+    group.className = "project-group";
     const row = document.createElement("div");
-    row.className = `nav-item conv-row${state.activeProjectId === project.id ? " active" : ""}`;
+    row.className = `nav-item conv-row project-header${state.activeProjectId === project.id ? " active" : ""}${expanded ? " expanded" : ""}`;
     row.style.cursor = "pointer";
     row.draggable = true;
-    row.innerHTML = `<span class="proj-row">${project.pinned ? '<span style="color:var(--accent);font-size:11px">★</span>' : ""}<span class="proj-name">${escapeHtml(project.name)}</span><span class="proj-path" title="${escapeAttr(project.path)}">${escapeHtml(project.path)}</span></span><span class="row-actions"><button class="icon-btn" style="width:22px;height:22px" data-proj-more data-tt-key="more" aria-label="${escapeAttr(t("more"))}" type="button"><svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg></button></span>`;
+    row.setAttribute("role", "button");
+    row.setAttribute("aria-expanded", String(expanded));
+    row.tabIndex = 0;
+    row.innerHTML = `<span class="proj-row"><svg class="icon proj-caret${expanded ? " open" : ""}" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>${project.pinned ? '<span style="color:var(--accent);font-size:11px">★</span>' : ""}<span class="proj-name">${escapeHtml(project.name)}</span><span class="proj-path" title="${escapeAttr(project.path)}">${escapeHtml(project.path)}</span><span class="proj-count" title="${escapeAttr(t("projectSessionCount", { count: projectSessions.length }))}">${projectSessions.length}</span></span><span class="row-actions"><button class="icon-btn" style="width:22px;height:22px" data-proj-new data-tt-key="newChat" aria-label="${escapeAttr(t("newChat"))}" type="button"><svg class="icon" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><button class="icon-btn" style="width:22px;height:22px" data-proj-more data-tt-key="more" aria-label="${escapeAttr(t("more"))}" type="button"><svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg></button></span>`;
+    row.querySelector("[data-proj-new]").onclick = (ev) => {
+      ev.stopPropagation();
+      state.activeProjectId = project.id;
+      expandedProjectIds.add(project.id);
+      newChat(project.id);
+    };
     row.querySelector("[data-proj-more]").onclick = (ev) => {
       ev.stopPropagation();
       openProjectMenu(project, ev.currentTarget);
@@ -1420,20 +1589,32 @@ function renderSidebar() {
     row.ondragstart = (event) => event.dataTransfer.setData("text/proj-idx", String(project.__index));
     row.ondragover = (event) => {
       event.preventDefault();
-      row.style.outline = "1.5px dashed var(--accent)";
+      row.classList.add("drag-over");
     };
-    row.ondragleave = () => { row.style.outline = ""; };
+    row.ondragleave = (event) => {
+      if (!event.relatedTarget || !row.contains(event.relatedTarget)) row.classList.remove("drag-over");
+    };
     row.ondrop = (event) => {
       event.preventDefault();
-      row.style.outline = "";
+      row.classList.remove("drag-over");
       const conversationId = event.dataTransfer.getData("text/conv-id");
       if (conversationId) {
         const conversation = state.conversations.find((item) => item.id === conversationId);
         if (conversation) {
           conversation.projectId = project.id;
-          chatAction("move", { conversationId, projectId: project.id });
+          conversation.cwd = project.path || conversation.cwd || "";
+          expandedProjectIds.add(project.id);
           renderTopbar();
           renderSidebar();
+          API.request("/api/sessions/action", {
+            method: "POST",
+            timeout: 5000,
+            body: {
+              action: "assign_project",
+              sessionId: String(conversation.sessionId || conversation.id),
+              projectPath: project.path || ""
+            }
+          }).catch(() => {});
         }
         return;
       }
@@ -1445,8 +1626,34 @@ function renderSidebar() {
         renderSidebar();
       }
     };
-    row.onclick = () => openProject(project);
-    projects.appendChild(row);
+    row.onclick = () => {
+      if (expandedProjectIds.has(project.id)) expandedProjectIds.delete(project.id);
+      else expandedProjectIds.add(project.id);
+      renderSidebar();
+    };
+    row.onkeydown = (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        row.click();
+      }
+    };
+    group.appendChild(row);
+    if (expanded) {
+      const sessionList = document.createElement("div");
+      sessionList.className = "project-sessions";
+      if (projectSessions.length) {
+        for (const conversation of projectSessions) {
+          sessionList.appendChild(renderConversation(conversation));
+        }
+      } else {
+        const empty = document.createElement("div");
+        empty.className = "project-empty";
+        empty.textContent = t("projectEmpty");
+        sessionList.appendChild(empty);
+      }
+      group.appendChild(sessionList);
+    }
+    projects.appendChild(group);
   }
   refreshTooltips(pinned);
   refreshTooltips(recent);
@@ -1606,9 +1813,7 @@ function isAbsoluteLocalPath(value) {
 
 function projectForConversation(conversation) {
   if (!conversation) return null;
-  return state.projects.find((project) =>
-    project.id === conversation.projectId || project.path === conversation.projectPath
-  ) || null;
+  return state.projects.find((project) => projectMatchesConversation(conversation, project)) || null;
 }
 
 function absoluteFilePath(filePath, conversation = activeConv()) {
@@ -1784,6 +1989,15 @@ function renderMessages() {
     const files = normalizeFiles(turn.files || []);
     const thinking = turn.thinking || "";
     const tools = normalizeTools(turn.tools || []);
+    const runningTool = [...tools].reverse().find((tool) => tool.running) || null;
+    const thinkingTitle = runningTool
+      ? t("runningTool", { tool: toolActivityLabel(runningTool) })
+      : `${t("thought")} · ${turn.duration || ""}`;
+    const toolLines = tools.map((tool) => {
+      const suffix = tool.running ? ` · ${t("running")}` : tool.time ? ` (${tool.time})` : "";
+      return `· ${tool.cmd}${suffix}`;
+    }).join("\n");
+    const thinkingBodyText = [thinking, toolLines].filter(Boolean).join("\n");
     const reply = turn.pending && !turn.reply ? `<p style="color:var(--muted)">${t("running")}</p>` : renderMarkdown(turn.reply || "");
     section.innerHTML = `
       <div class="turn-anchor">
@@ -1793,13 +2007,13 @@ function renderMessages() {
       <div class="msg-user">${renderUserContent(turn)}</div>
       <div class="msg-assistant">
         ${thinking || tools.length ? `
-          <div class="thinking-card">
+          <div class="thinking-card${runningTool ? " running" : ""}">
             <button class="thinking-head" type="button">
               <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-4 12.7V19h8v-3.3A7 7 0 0 0 12 3z"/><path d="M9 22h6"/></svg>
-              <span>${t("thought")} · ${escapeHtml(turn.duration || "")}</span>
-              <span style="margin-left:auto;color:var(--muted-dim)">›</span>
+              <span class="thinking-head-title" title="${escapeAttr(thinkingTitle)}"${runningTool ? ' aria-live="polite"' : ""}>${escapeHtml(thinkingTitle)}</span>
+              <span class="thinking-chevron" aria-hidden="true">›</span>
             </button>
-            <div class="thinking-body" hidden>${escapeHtml(thinking)}${tools.length ? "\n" + tools.map((tl) => `· ${escapeHtml(tl.cmd)} (${escapeHtml(tl.time || "")})`).join("\n") : ""}</div>
+            <div class="thinking-body" hidden>${escapeHtml(thinkingBodyText)}</div>
           </div>` : ""}
         <div class="msg-text">${reply}</div>
         ${filesSummaryHtml(files)}
@@ -1819,7 +2033,10 @@ function renderMessages() {
     const thinkingHead = section.querySelector(".thinking-head");
     const thinkingBody = section.querySelector(".thinking-body");
     if (thinkingHead && thinkingBody) {
-      thinkingHead.onclick = () => { thinkingBody.hidden = !thinkingBody.hidden; };
+      thinkingHead.onclick = () => {
+        thinkingBody.hidden = !thinkingBody.hidden;
+        thinkingHead.closest(".thinking-card")?.classList.toggle("open", !thinkingBody.hidden);
+      };
     }
     section.querySelectorAll(".tool-card").forEach((button) => {
       const output = button.parentElement.querySelector(".tool-output");
@@ -2092,22 +2309,46 @@ function renderSkills() {
   }
 }
 
+function updateContextRing(conversation) {
+  if (!conversation) return;
+  const rings = $$("#btnCtxRing svg circle");
+  const ring = rings[rings.length - 1];
+  if (!ring) return;
+  const radius = Number(ring.getAttribute("r")) || 9;
+  const circumference = 2 * Math.PI * radius;
+  const pct = clampPercent(conversation.contextPct);
+  const dash = circumference.toFixed(2);
+  const dashOffset = (circumference * (1 - pct / 100)).toFixed(2);
+  ring.setAttribute("stroke-dasharray", dash);
+  ring.setAttribute("stroke-dashoffset", dashOffset);
+  ring.style.strokeDasharray = dash;
+  ring.style.strokeDashoffset = dashOffset;
+  const trigger = $("btnCtxRing");
+  if (trigger) {
+    trigger.setAttribute(
+      "aria-label",
+      `${t("ctxWindow")} ${formatPercent(pct)} · ${t("ctxCache")} ${formatPercent(conversation.cacheHit)}`
+    );
+  }
+}
+
 function renderContextPopover() {
   const popover = $("ctxPopover");
   const hoverTip = $("ctxHoverTip");
   const conversation = activeConv();
   if (!conversation) return;
-  const ctxPct = Number(conversation.contextPct) || 0;
-  const cacheHit = Number(conversation.cacheHit) || 0;
+  const ctxPct = clampPercent(conversation.contextPct);
+  const cacheHit = clampPercent(conversation.cacheHit);
+  const totalTokens = Math.max(0, Number(conversation.totalTokens) || 0);
+  updateContextRing(conversation);
   if (hoverTip) {
     hoverTip.innerHTML = `
-      <div class="ctx-tip-row"><span>${t("ctxWindow")}</span><span class="ctx-tip-val">${ctxPct}%</span></div>
-      <div class="ctx-tip-row"><span>${t("ctxCache")}</span><span class="ctx-tip-val">${cacheHit}%</span></div>`;
+      <div class="ctx-tip-row"><span>${t("ctxWindow")}</span><span class="ctx-tip-val">${formatPercent(ctxPct)}</span></div>
+      <div class="ctx-tip-row"><span>${t("ctxCache")}</span><span class="ctx-tip-val">${formatPercent(cacheHit)}</span></div>`;
   }
   if (!popover) return;
-  const breakdown = Array.isArray(conversation.contextBreakdown) && conversation.contextBreakdown.length
-    ? conversation.contextBreakdown
-    : DEFAULT_CONTEXT_BREAKDOWN;
+  const breakdown = Array.isArray(conversation.contextBreakdown) ? conversation.contextBreakdown : [];
+  const hasBreakdown = breakdown.length > 0;
   const labelMap = {
     "消息": "ctxMessages",
     "工具": "ctxTools",
@@ -2116,18 +2357,24 @@ function renderContextPopover() {
     "记忆 (memlog)": "ctxMemory",
     "其他": "ctxOther"
   };
+  const barHtml = hasBreakdown
+    ? breakdown.map((part) => `<div style="width:${clampPercent(part.pct)}%;background:${escapeAttr(part.color || "var(--accent)")}"></div>`).join("")
+    : `<div style="width:${ctxPct}%;background:var(--accent)"></div>`;
   popover.innerHTML = `
     <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600">
-      <span>${t("ctxWindow")}</span><span>${ctxPct}%</span>
+      <span>${t("ctxWindow")}</span><span style="font-family:var(--mono)">${formatPercent(ctxPct)}</span>
     </div>
-    <div class="ctx-bar">${breakdown.map((part) => `<div style="width:${Number(part.pct) || 0}%;background:${escapeAttr(part.color || "#888")}"></div>`).join("")}</div>
-    ${breakdown.map((part) => `
+    <div class="ctx-bar">${barHtml}</div>
+    ${hasBreakdown ? breakdown.map((part) => `
       <div class="ctx-row">
-        <span><i class="ctx-dot" style="background:${escapeAttr(part.color || "#888")}"></i>${escapeHtml(t(labelMap[part.label] || part.label))}</span>
-        <span style="font-family:var(--mono)">${(Number(part.pct) || 0).toFixed(1)}%</span>
-      </div>`).join("")}
-    <div class="ctx-row" style="border-top:1px solid var(--hairline);margin-top:6px;padding-top:6px;color:var(--ink)">
-      <span>${t("ctxCache")}</span><span style="font-family:var(--mono);font-weight:600">${cacheHit}%</span>
+        <span><i class="ctx-dot" style="background:${escapeAttr(part.color || "var(--accent)")}"></i>${escapeHtml(t(labelMap[part.label] || part.label))}</span>
+        <span style="font-family:var(--mono)">${formatPercent(part.pct)}</span>
+      </div>`).join("") : ""}
+    <div class="ctx-row" style="border-top:1px solid var(--hairline);margin-top:6px;padding-top:6px">
+      <span>${t("ctxTotal")}</span><span style="font-family:var(--mono)">${fmtTok(totalTokens)}</span>
+    </div>
+    <div class="ctx-row" style="color:var(--ink)">
+      <span>${t("ctxCache")}</span><span style="font-family:var(--mono);font-weight:600">${formatPercent(cacheHit)}</span>
     </div>`;
 }
 
@@ -2842,8 +3089,16 @@ function renderSettingsPane() {
     }
   } else if (state.activeSettingTab === "archived") {
     const archived = state.conversations.filter((conversation) => conversation.archived);
+    const isEn = state.language === "en";
     pane.innerHTML = `
-      <div class="settings-section-title">${t("archivedTitle")}</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px">
+        <div class="settings-section-title" style="margin:0">${t("archivedTitle")}${archived.length ? ` (${archived.length})` : ""}</div>
+        ${archived.length ? `
+          <div style="display:flex;align-items:center;gap:8px">
+            <button id="btnRestoreAllArchived" class="secondary-btn" type="button">${isEn ? "Restore all" : "全部恢复"}</button>
+            <button id="btnDeleteAllArchived" class="queue-btn" style="color:var(--danger)" type="button">${isEn ? "Delete all" : "全部删除"}</button>
+          </div>` : ""}
+      </div>
       ${archived.length ? archived.map((conversation) => {
         const project = state.projects.find((item) => item.id === conversation.projectId);
         return `
@@ -2858,6 +3113,20 @@ function renderSettingsPane() {
             </div>
           </div>`;
       }).join("") : `<div class="empty-state">${t("noArchived")}</div>`}`;
+    const restoreAllBtn = $("btnRestoreAllArchived");
+    if (restoreAllBtn) {
+      restoreAllBtn.onclick = () => {
+        const ids = state.conversations.filter((c) => c.archived).map((c) => c.id);
+        for (const id of ids) restoreConversation(id);
+      };
+    }
+    const deleteAllBtn = $("btnDeleteAllArchived");
+    if (deleteAllBtn) {
+      deleteAllBtn.onclick = () => {
+        const ids = state.conversations.filter((c) => c.archived).map((c) => c.id);
+        for (const id of ids) deleteConversationById(id);
+      };
+    }
     pane.querySelectorAll("[data-restore]").forEach((button) => {
       button.onclick = () => restoreConversation(button.dataset.restore);
     });
@@ -3091,15 +3360,25 @@ async function loadSessionDetail(conversation) {
   sessionDetailRequests.add(conversation.id);
   try {
     const detail = await API.request(`/api/sessions/detail?id=${encodeURIComponent(conversation.sessionId)}`, { timeout: 8000 });
-    if (!detail || !Array.isArray(detail.turns)) return;
-    conversation.turns = detail.turns.map((turn, index) => normalizeTurn({ ...turn, id: turn.id || `turn_${index + 1}` }, index));
-    conversation.files = normalizeFiles(detail.files);
-    if (!conversation.files.length) conversation.files = collectConvFiles(conversation);
+    if (!detail || typeof detail !== "object") return;
+    if (detail.cwd || detail.projectPath) conversation.cwd = String(detail.cwd || detail.projectPath);
+    applyContextMetrics(conversation, detail);
+    if (!Array.isArray(detail.contextBreakdown)) conversation.contextBreakdown = [];
+    if (Array.isArray(detail.turns)) {
+      conversation.turns = detail.turns.map((turn, index) => normalizeTurn({ ...turn, id: turn.id || `turn_${index + 1}` }, index));
+    }
+    if (Array.isArray(detail.files)) {
+      conversation.files = normalizeFiles(detail.files);
+      if (!conversation.files.length) conversation.files = collectConvFiles(conversation);
+    } else if (!conversation.files.length) {
+      conversation.files = collectConvFiles(conversation);
+    }
     if (conversation.id === state.activeConvId) {
       renderMessages();
       renderRightPanel();
       renderSidebar();
       renderTopbar();
+      renderContextPopover();
     }
   } catch {
     // Session history is best-effort; keep the local state available.
@@ -3124,7 +3403,10 @@ function selectConversation(id) {
 
 function openProject(project) {
   state.activeProjectId = project.id;
-  const first = state.conversations.find((conversation) => !conversation.archived && conversation.projectId === project.id);
+  expandedProjectIds.add(project.id);
+  const first = state.conversations.find((conversation) =>
+    !conversation.archived && projectMatchesConversation(conversation, project)
+  );
   if (first) {
     selectConversation(first.id);
     showToast(t("projectLocated"), "info", 1200);
@@ -3135,8 +3417,16 @@ function openProject(project) {
 }
 
 function newChat(projectId = null) {
+  const targetProjectId = projectId || state.activeProjectId || state.projects?.[0]?.id || null;
+  const project = state.projects.find((item) => item.id === targetProjectId) || null;
+  if (project) state.activeProjectId = project.id;
   const conversation = makeNewConversation();
-  if (projectId) conversation.projectId = projectId;
+  if (project) {
+    conversation.projectId = project.id;
+    conversation.cwd = project.path || conversation.cwd;
+  } else if (projectId) {
+    conversation.projectId = projectId;
+  }
   state.conversations.unshift(conversation);
   state.activeConvId = conversation.id;
   state.reviewFiles = null;
@@ -3761,25 +4051,40 @@ function applyAssistantMessage(turn, message) {
   applyUsageMetrics(activeRunTarget()?.conversation || activeConv(), message.usage);
 }
 
-function applyUsageMetrics(conversation, usage) {
-  if (!conversation || !usage || typeof usage !== "object") return;
-  const input = Number(usage.input ?? usage.inputTokens ?? 0) || 0;
-  const output = Number(usage.output ?? usage.outputTokens ?? 0) || 0;
-  const cacheRead = Number(usage.cacheRead ?? usage.cacheReadTokens ?? 0) || 0;
-  const cacheWrite = Number(usage.cacheWrite ?? usage.cacheWriteTokens ?? 0) || 0;
-  const total = Number(usage.totalTokens ?? (input + output + cacheRead + cacheWrite)) || 0;
-  conversation.metrics = conversation.metrics || {};
-  if (activeRun?.firstTokenAt) {
-    const elapsed = Math.max(0.001, (performance.now() - activeRun.firstTokenAt) / 1000);
+function modelContextWindow(provider = "", model = "") {
+  const providerName = String(provider || "").trim().toLowerCase();
+  const modelName = String(model || "").trim().toLowerCase();
+  const models = state.models || [];
+  const match = models.find((item) => {
+    if (!modelName) return false;
+    const id = String(item.id || "").toLowerCase();
+    const qualified = item.provider ? `${String(item.provider).toLowerCase()}/${id}` : id;
+    if (id !== modelName && qualified !== modelName) return false;
+    return !providerName || String(item.provider || "").toLowerCase() === providerName;
+  }) || models[state.modelIndex] || models[0];
+  return Number(match?.contextWindow) || FALLBACK_CONTEXT_WINDOW;
+}
+
+function applyUsageMetrics(conversation, rawUsage) {
+  if (!conversation || !rawUsage || typeof rawUsage !== "object") return;
+  const usage = rawUsage.usage && typeof rawUsage.usage === "object" ? rawUsage.usage : rawUsage;
+  const output = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens) || 0;
+  applyContextMetrics(
+    conversation,
+    rawUsage,
+    null,
+    conversation.contextWindow || modelContextWindow(usage.provider || rawUsage.provider, usage.model || rawUsage.model)
+  );
+  const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
+  if (run?.firstTokenAt) {
+    const elapsed = Math.max(0.001, (performance.now() - run.firstTokenAt) / 1000);
     conversation.metrics.tps = `${Math.round(output / elapsed)} token/s`;
   }
-  if (activeRun) {
-    conversation.metrics.ttft = `${Math.max(0, (performance.now() - activeRun.startedAt) / 1000).toFixed(1)}s`;
+  if (run) {
+    conversation.metrics.ttft = `${Math.max(0, (performance.now() - run.startedAt) / 1000).toFixed(1)}s`;
   }
-  if (total) conversation.metrics.totalTok = fmtTok(total);
-  const cacheTotal = input + cacheRead + cacheWrite;
-  if (cacheTotal > 0) conversation.metrics.cache = `${Math.round((cacheRead / cacheTotal) * 100)}%`;
   renderTopbar();
+  if (conversation.id === state.activeConvId) renderContextPopover();
 }
 
 function stringifyToolValue(value) {
@@ -3801,20 +4106,32 @@ function summarizeToolCall(name, args) {
   return `${toolName} ${JSON.stringify(args)}`;
 }
 
+function toolActivityLabel(tool) {
+  const name = String(tool?.name || "").trim();
+  const command = String(tool?.cmd || "").trim();
+  if (/^(bash|shell|exec|terminal)$/i.test(name)) return name;
+  return command || name || t("toolCalls");
+}
+
 function findOrCreateTool(turn, event) {
-  const id = String(event.toolCallId || event.id || event.toolName || `tool_${turn.tools.length + 1}`);
+  const toolName = event.toolName || event.name || "tool";
+  const args = event.args ?? event.arguments;
+  const id = String(event.toolCallId || event.tool_call_id || event.id || toolName || `tool_${turn.tools.length + 1}`);
   let tool = turn.tools.find((item) => item.id === id);
   if (!tool) {
     tool = {
       id,
+      name: String(toolName),
       ok: true,
-      cmd: summarizeToolCall(event.toolName || "tool", event.args),
+      running: false,
+      cmd: summarizeToolCall(toolName, args),
       time: "",
       output: ""
     };
     turn.tools.push(tool);
-  } else if (event.toolName) {
-    tool.cmd = summarizeToolCall(event.toolName, event.args);
+  } else {
+    if (event.toolName || event.name) tool.name = String(toolName);
+    if (args !== undefined) tool.cmd = summarizeToolCall(toolName, args);
   }
   return tool;
 }
@@ -3823,10 +4140,17 @@ function applyToolFiles(turn, event) {
   if (!turn || !event) return;
   const result = event.result || {};
   const details = result.details || event.details || {};
-  const args = event.args || {};
-  const path = details.path || details.file || args.path || args.file;
+  const args = event.args || event.arguments || {};
+  const path = details.path
+    || details.file
+    || details.filePath
+    || details.file_path
+    || args.path
+    || args.file
+    || args.filePath
+    || args.file_path;
   if (path) {
-    const diff = details.diff || details.patch || "";
+    const diff = details.diff || details.patch || result.diff || result.patch || "";
     const content = typeof args.content === "string" ? args.content : "";
     const additions = diff
       ? parseDiffStats(diff).additions
@@ -3918,7 +4242,15 @@ function handleMessageUpdate(event) {
     const toolId = update.id || update.toolCallId || `call_${turn.tools.length + 1}`;
     const toolName = update.toolName || update.name || "tool";
     if (!turn.tools.some((item) => item.id === toolId)) {
-      turn.tools.push({ id: toolId, ok: true, cmd: summarizeToolCall(toolName, {}), time: "", output: "" });
+      turn.tools.push({
+        id: toolId,
+        name: toolName,
+        ok: true,
+        running: false,
+        cmd: summarizeToolCall(toolName, {}),
+        time: "",
+        output: ""
+      });
     }
   } else if (updateType === "toolcall_end" && update.toolCall) {
     const tool = update.toolCall;
@@ -3926,14 +4258,17 @@ function handleMessageUpdate(event) {
     const match = turn.tools.find((item) => item.id === toolId);
     if (match) match.cmd = summarizeToolCall(tool.name, tool.arguments);
   }
-  applyUsageMetrics(conversation, event.usage || update.usage);
+  const usage = event.usage || update.usage;
+  if (usage) applyUsageMetrics(conversation, usage);
   scheduleStreamRender(conversation);
 }
 
 function handleToolStart(event) {
   const target = activeRunTarget();
   if (!target) return;
-  findOrCreateTool(target.turn, event);
+  const tool = findOrCreateTool(target.turn, event);
+  tool.running = true;
+  tool.ok = true;
   scheduleStreamRender(target.conversation);
 }
 
@@ -3941,20 +4276,31 @@ function handleToolUpdate(event) {
   const target = activeRunTarget();
   if (!target) return;
   const tool = findOrCreateTool(target.turn, event);
+  tool.running = true;
   const partial = event.partialResult ?? event.result ?? event.output;
   if (partial !== undefined) tool.output = stringifyToolValue(partial);
   scheduleStreamRender(target.conversation);
+}
+
+function refreshRightPanelForConversation(conversation) {
+  if (!conversation || conversation.id !== state.activeConvId) return;
+  if (state.reviewFiles?.conversationId === conversation.id) state.reviewFiles = null;
+  const files = collectConvFiles(conversation);
+  if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+  renderRightPanel();
 }
 
 function handleToolEnd(event) {
   const target = activeRunTarget();
   if (!target) return;
   const tool = findOrCreateTool(target.turn, event);
+  tool.running = false;
   tool.ok = !event.isError;
   tool.time = event.durationMs != null ? fmtShortDuration(Number(event.durationMs) || 0) : tool.time;
   if (event.result !== undefined) tool.output = stringifyToolValue(event.result);
   applyToolFiles(target.turn, event);
   scheduleStreamRender(target.conversation);
+  refreshRightPanelForConversation(target.conversation);
 }
 
 function handleQueueUpdate(event) {
@@ -3993,8 +4339,57 @@ function handleAgentEnd(event) {
       activeRun.messageText = text;
       applyAssistantMessage(target.turn, lastAssistant);
     }
+    if (lastAssistant.usage) applyUsageMetrics(target.conversation, lastAssistant.usage);
   }
   scheduleStreamRender(target.conversation);
+}
+
+function resolveEventConversation(event = {}) {
+  const sessionId = String(event.sessionId || event.session_id || "");
+  const sessionPath = String(event.sessionPath || event.session_path || "");
+  if (sessionId) {
+    const byId = state.conversations.find((conversation) =>
+      conversation.sessionId === sessionId || conversation.id === sessionId
+    );
+    if (byId) return byId;
+  }
+  if (sessionPath) {
+    const byPath = state.conversations.find((conversation) =>
+      conversation.sessionPath && sameLocalPath(conversation.sessionPath, sessionPath)
+    );
+    if (byPath) return byPath;
+  }
+  return activeRunTarget()?.conversation || activeConv() || null;
+}
+
+function handleUsageEvent(event) {
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  applyUsageMetrics(conversation, event);
+}
+
+function handleWorkspaceDiff(event) {
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  if (event.cwd) conversation.cwd = String(event.cwd);
+  const rawFiles = Array.isArray(event.files)
+    ? event.files
+    : Array.isArray(event.changedFiles)
+      ? event.changedFiles
+      : null;
+  if (!rawFiles) return;
+  const files = normalizeFiles(rawFiles);
+  conversation.files = files;
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  for (const turn of conversation.turns || []) {
+    if (!Array.isArray(turn.files)) continue;
+    turn.files = turn.files.map((file) => byPath.get(file.path) || file);
+  }
+  if (state.reviewFiles?.conversationId === conversation.id) state.reviewFiles = null;
+  if (conversation.id === state.activeConvId) {
+    if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+    renderRightPanel();
+  }
 }
 
 function handleChatEvent(event) {
@@ -4042,6 +4437,12 @@ function handleChatEvent(event) {
           scheduleStreamRender(target.conversation);
         }
       }
+      break;
+    case "usage":
+      handleUsageEvent(event);
+      break;
+    case "workspace_diff":
+      handleWorkspaceDiff(event);
       break;
     case "entry_appended":
       handleEntryAppended(event);
@@ -4100,6 +4501,7 @@ function finalizeActiveRun(conversation, turn, options = {}) {
   conversation.pending = false;
   if (turn) {
     turn.pending = false;
+    for (const tool of turn.tools || []) tool.running = false;
     if (options.aborted && !String(turn.reply || "").trim()) turn.reply = t("interrupted");
     if (options.error && !String(turn.reply || "").trim()) turn.reply = `> ${options.error}`;
     if (run) turn.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
