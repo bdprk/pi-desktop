@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestRealChatE2E(t *testing.T) {
+	if os.Getenv("PI_DESKTOP_REAL_E2E") != "1" {
+		t.Skip("set PI_DESKTOP_REAL_E2E=1 to run the real pi/model end-to-end test")
+	}
 	srv, err := NewServer(Options{})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
