@@ -95,7 +95,7 @@ func main() {
 		server.SetWindowActions(bridge.WindowActions{
 			Minimize: window.Minimize,
 			Maximize: window.ToggleMaximize,
-			Restore:  window.Unmaximize,
+			Restore:  func() { restoreWindow(window) },
 			Close:    window.Close,
 		})
 		windowMu.Lock()
@@ -138,6 +138,23 @@ func main() {
 		slog.Error("pi-desktop exited with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+type windowRestoreTarget interface {
+	IsMinimized() bool
+	Restore()
+	Unmaximize()
+}
+
+// restoreWindow restores a minimized window through the native restore
+// operation, while keeping the existing unmaximize behavior for a maximized
+// (or normal) window.
+func restoreWindow(target windowRestoreTarget) {
+	if target.IsMinimized() {
+		target.Restore()
+		return
+	}
+	target.Unmaximize()
 }
 
 func setupLogging() (*os.File, error) {
