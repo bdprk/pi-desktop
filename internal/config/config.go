@@ -1878,6 +1878,8 @@ func (s *Store) saveDesktopSettingsUnlocked(settings *DesktopSettings) error {
 }
 
 // UpdateDesktopSettings loads, mutates, and saves the desktop preferences.
+// When the effective MCP exposure changes, mcp.json is updated first; a
+// failure there aborts the settings write so both files stay consistent.
 func (s *Store) UpdateDesktopSettings(mutate func(*DesktopSettings) error) (*DesktopSettings, error) {
 	lock := lockFor(s.DesktopSettingsPath())
 	lock.Lock()
@@ -1886,12 +1888,24 @@ func (s *Store) UpdateDesktopSettings(mutate func(*DesktopSettings) error) (*Des
 	if err != nil {
 		return nil, err
 	}
+	previousMCPExposure := settings.MCPExposure
 	if mutate != nil {
 		if err := mutate(settings); err != nil {
 			return nil, err
 		}
 	}
+	settings.Normalize()
+	if settings.MCPExposure != previousMCPExposure {
+		if err := s.SetMCPExposure(settings.MCPExposure); err != nil {
+			return nil, fmt.Errorf("apply MCP exposure: %w", err)
+		}
+	}
 	if err := s.saveDesktopSettingsUnlocked(settings); err != nil {
+		if settings.MCPExposure != previousMCPExposure {
+			if rollbackErr := s.SetMCPExposure(previousMCPExposure); rollbackErr != nil {
+				return nil, fmt.Errorf("save desktop settings: %w (rollback MCP exposure: %v)", err, rollbackErr)
+			}
+		}
 		return nil, err
 	}
 	return settings, nil

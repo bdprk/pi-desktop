@@ -963,6 +963,46 @@ function normalizeProject(raw = {}, index = 0) {
   };
 }
 
+function mergeConversationList(rawList) {
+  const incoming = Array.isArray(rawList) ? rawList : [];
+  const byId = new Map(state.conversations.map((conversation) => [conversation.id, conversation]));
+  const bySession = new Map(
+    state.conversations
+      .filter((conversation) => conversation.sessionId || conversation.sessionPath)
+      .map((conversation) => [conversation.sessionId || conversation.sessionPath, conversation])
+  );
+  const merged = [];
+  for (const raw of incoming) {
+    const rawSessionKey = String(raw.sessionId || raw.session_id || raw.filePath || raw.sessionPath || "");
+    const existing = byId.get(String(raw.id || ""))
+      || (rawSessionKey ? bySession.get(rawSessionKey) : null);
+    const normalized = normalizeConversation(raw, merged.length);
+    if (existing) {
+      const liveTurns = existing.turns;
+      const liveRunning = existing.running;
+      const liveMetrics = existing.metrics;
+      Object.assign(existing, normalized);
+      if (liveRunning && Array.isArray(liveTurns) && liveTurns.length) {
+        existing.turns = liveTurns;
+        existing.metrics = liveMetrics;
+        existing.running = true;
+      } else if (liveTurns?.length && !normalized.turns.length) {
+        existing.turns = liveTurns;
+      }
+      merged.push(existing);
+    } else {
+      merged.push(normalized);
+    }
+  }
+  const incomingKeys = new Set(merged.map((conversation) => conversation.id));
+  for (const conversation of state.conversations) {
+    if (conversation.running && !incomingKeys.has(conversation.id)) {
+      merged.unshift(conversation);
+    }
+  }
+  state.conversations = merged;
+}
+
 function normalizeModel(raw = {}, index = 0) {
   const provider = raw.provider || raw.providerName || "custom";
   const id = raw.id || raw.model || `model_${index + 1}`;
@@ -1209,7 +1249,7 @@ function ensureState() {
   }));
 
   state.projects = Array.isArray(state.projects) ? state.projects.map(normalizeProject) : [];
-  state.conversations = Array.isArray(state.conversations) ? state.conversations.map(normalizeConversation) : [];
+  state.conversations = Array.isArray(state.conversations) ? state.conversations : [];
   state.models = Array.isArray(state.models) ? state.models.map(normalizeModel) : [];
   state.modelIndex = state.models.length ? Math.min(state.modelIndex, state.models.length - 1) : 0;
   applySavedModelSelection();
@@ -1223,10 +1263,13 @@ function ensureState() {
     conversation.unread = Boolean(conversation.unread);
     conversation.archived = Boolean(conversation.archived);
     conversation.running = Boolean(conversation.running);
-    conversation.turns = conversation.turns.map((turn, index) => {
+    conversation.metrics = conversation.metrics || { ttft: "0.0s", tps: "0 token/s", totalTok: "0 tok", cache: "0%" };
+    conversation.turns = (Array.isArray(conversation.turns) ? conversation.turns : []).map((turn, index) => {
+      if (turn && turn.pending) return turn;
       const normalized = normalizeTurn(turn, index);
+      Object.assign(turn, normalized);
       if (normalized.files.length) normalized.turnFilesResolved = true;
-      return normalized;
+      return turn;
     });
     if (!conversation.files.length) {
       const fromTurns = conversation.turns.flatMap((turn) => turn.files);
@@ -1460,7 +1503,7 @@ function applyBootstrap(raw) {
   }
   const conversations = root.conversations || root.sessions;
   if (Array.isArray(conversations)) {
-    state.conversations = conversations.map(normalizeConversation);
+    mergeConversationList(conversations);
   }
   const models = extractModels(root.models || root.modelList || root.providers || (Array.isArray(root.models) ? root.models : null));
   if (Array.isArray(root.models) || Array.isArray(root.modelList) || Array.isArray(root.providers) || Array.isArray(models)) {
@@ -1522,7 +1565,7 @@ async function loadSessionsWhenReady(maxAttempts = 40) {
       const projects = Array.isArray(data?.projects) ? data.projects : null;
       if (sessions.length || data?.lastScanAt) {
         if (sessions.length) {
-          state.conversations = sessions.map(normalizeConversation);
+          mergeConversationList(sessions);
           if (projects) state.projects = projects.map(normalizeProject);
           ensureState();
           renderAll();
@@ -2711,8 +2754,21 @@ function renderContextPopover() {
   const estimate = estimateContextParts(conversation);
   const usedTokens = estimate.used;
   const remaining = contextWindow > 0 ? Math.max(0, contextWindow - usedTokens) : 0;
-  const model = state.models[state.modelIndex] || state.models[0];
-  const modelLabel = model ? modelDisplayName(model) : (conversation.model || "");
+  const sessionModel = String(conversation.model || "").trim();
+  const sessionProvider = String(conversation.provider || "").trim().toLowerCase();
+  const sessionModelEntry = sessionModel
+    ? state.models.find((entry) => {
+        const id = String(entry.id || "");
+        const ref = modelRefOf(entry);
+        const matchesModel = id === sessionModel || ref === sessionModel || `${entry.provider || ""}/${id}` === sessionModel;
+        return matchesModel && (!sessionProvider || String(entry.provider || "").toLowerCase() === sessionProvider);
+      })
+    : null;
+  const selectedModel = state.models[state.modelIndex] || state.models[0];
+  const model = sessionModelEntry || (sessionModel ? null : selectedModel);
+  const modelLabel = sessionModelEntry
+    ? (modelRefOf(sessionModelEntry) || modelDisplayName(sessionModelEntry))
+    : (sessionModel || (selectedModel ? modelDisplayName(selectedModel) : ""));
   updateContextRing(conversation);
 
   if (hoverTip) {
@@ -4791,6 +4847,7 @@ function buildChatPayload(conversation, text, attachments = [], extra = {}) {
   const payload = {
     message: finalText,
     prompt: finalText,
+    conversationId: conversation?.id || "",
     projectPath,
     cwd: String(conversation?.cwd || projectPath),
     model: chatModelRef(),
@@ -5578,8 +5635,57 @@ async function requestSessionSummary(conversation) {
   }
 }
 
+const RUN_SCOPED_EVENTS = new Set([
+  "agent_start",
+  "message_start",
+  "message_update",
+  "text_delta",
+  "thinking_delta",
+  "message_end",
+  "usage",
+  "entry_appended",
+  "tool_execution_start",
+  "tool_execution_update",
+  "tool_execution_end",
+  "agent_end",
+  "agent_settled",
+  "queue_update",
+  "input"
+]);
+
+function eventTargetsActiveRun(event) {
+  if (!activeRun) return true;
+  const sessionId = String(event.sessionId || event.session_id || "");
+  const sessionPath = String(event.sessionPath || event.session_path || "");
+  if (activeRun.sessionId && sessionId && activeRun.sessionId === sessionId) return true;
+  if (activeRun.sessionPath && sessionPath && sameLocalPath(activeRun.sessionPath, sessionPath)) return true;
+  if ((sessionId || sessionPath) && activeRun.sessionId) return false;
+  const conversation = resolveEventConversation(event);
+  return !conversation || conversation.id === activeRun.conversationId;
+}
+
+function settleBackgroundConversation(event) {
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  conversation.running = false;
+  conversation.cancelled = Boolean(event.aborted);
+  const last = conversation.turns?.[conversation.turns.length - 1];
+  if (last?.pending) {
+    last.pending = false;
+    last.turnFilesResolved = true;
+    last.duration = "—";
+    if (event.aborted && !String(last.reply || "").trim()) last.reply = t("interrupted");
+  }
+  conversation.unread = true;
+  renderSidebar();
+}
+
 function handleChatEvent(event) {
   if (!event || typeof event !== "object") return;
+  if (RUN_SCOPED_EVENTS.has(event.type) && !eventTargetsActiveRun(event)) {
+    if (event.type === "agent_settled") settleBackgroundConversation(event);
+    return;
+  }
   switch (event.type) {
     case "bridge_ready":
       syncBridgeStatus(event.status || {}, true);
@@ -5593,9 +5699,14 @@ function handleChatEvent(event) {
           conv.titleFallbackDone = true;
         }
       }
-      if (event.status === "exited" && activeRun) {
-        const target = activeRunTarget();
-        if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
+      if (event.status === "exited") {
+        const conversation = resolveEventConversation(event);
+        if (activeRun && (!conversation || conversation.id === activeRun.conversationId)) {
+          const target = activeRunTarget();
+          if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
+        } else if (conversation) {
+          settleBackgroundConversation(event);
+        }
       }
       break;
     case "agent_start":
@@ -5801,10 +5912,16 @@ function openExtensionDialog(request = {}) {
 }
 
 async function replyExtensionUI(id, response) {
+  const conversation = activeRunTarget()?.conversation || activeConv();
   await API.request("/api/chat/ui/reply", {
     method: "POST",
     timeout: 15000,
-    body: { id, ...response }
+    body: {
+      id,
+      ...response,
+      sessionId: conversation?.sessionId || "",
+      sessionPath: conversation?.sessionPath || ""
+    }
   });
 }
 
@@ -5888,7 +6005,8 @@ function dispatchTurn(conversation, text, attachments = [], skills = [], preBase
     images: attachments.map((attachment) => ({ url: attachment.url, name: attachment.name })),
     pending: true
   };
-  turn.runToken = (conversation.runToken || 0) + 1;
+  conversation.runToken = (conversation.runToken || 0) + 1;
+  turn.runToken = conversation.runToken;
   conversation.turns.push(turn);
   conversation.running = true;
   conversation.cancelled = false;
