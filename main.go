@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"embed"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/bdprk/pi-desktop/internal/bridge"
+	"github.com/egoist/mygo"
 )
 
 // previewAssets embeds the designed Nova-style frontend so the shipped binary
@@ -19,6 +23,29 @@ import (
 var previewAssets embed.FS
 
 func main() {
+	if logFile, err := setupLogging(); err == nil && logFile != nil {
+		defer logFile.Close()
+	} else if err != nil {
+		slog.Error("setup logging", "error", err)
+	}
+
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+	var (
+		mainWindow *mygo.Window
+		windowMu   sync.Mutex
+	)
+	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
+		windowMu.Lock()
+		window := mainWindow
+		windowMu.Unlock()
+		if window != nil {
+			window.Show()
+			window.Focus()
+		}
+	})
+
 	assets, err := fs.Sub(previewAssets, "preview")
 	if err != nil {
 		slog.Error("open embedded preview assets", "error", err)
@@ -68,7 +95,41 @@ func main() {
 		server.SetWindowActions(bridge.WindowActions{
 			Minimize: window.Minimize,
 			Maximize: window.ToggleMaximize,
+			Restore:  window.Unmaximize,
 			Close:    window.Close,
+		})
+		windowMu.Lock()
+		mainWindow = window
+		windowMu.Unlock()
+
+		// A killed WebView2 renderer leaves a Chromium error page behind.
+		// Reload a bounded number of times instead of letting the app die.
+		var (
+			crashMu    sync.Mutex
+			crashTimes []time.Time
+		)
+		window.Page().OnRenderProcessGone(func(reason string) {
+			now := time.Now()
+			crashMu.Lock()
+			recent := crashTimes[:0]
+			for _, happenedAt := range crashTimes {
+				if now.Sub(happenedAt) < time.Minute {
+					recent = append(recent, happenedAt)
+				}
+			}
+			recent = append(recent, now)
+			crashTimes = recent
+			count := len(recent)
+			crashMu.Unlock()
+			slog.Warn("webview renderer process gone", "reason", reason, "reloadsLastMinute", count)
+			if count > 3 {
+				slog.Error("webview renderer crashed repeatedly; leaving window for manual reload", "reason", reason)
+				return
+			}
+			go func() {
+				time.Sleep(350 * time.Millisecond)
+				window.Page().Reload()
+			}()
 		})
 	})
 
@@ -77,6 +138,32 @@ func main() {
 		slog.Error("pi-desktop exited with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func setupLogging() (*os.File, error) {
+	base := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	if base == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return nil, err
+		}
+		base = cache
+	}
+	dir := filepath.Join(base, "pi-desktop")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	logPath := filepath.Join(dir, "desktop.log")
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 5<<20 {
+		_ = os.Rename(logPath, logPath+".1")
+	}
+	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	handler := slog.NewTextHandler(io.MultiWriter(file, os.Stderr), &slog.HandlerOptions{Level: slog.LevelInfo})
+	slog.SetDefault(slog.New(handler))
+	return file, nil
 }
 
 func trimTrailingSlash(value string) string {

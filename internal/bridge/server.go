@@ -49,6 +49,7 @@ const (
 type WindowActions struct {
 	Minimize func()
 	Maximize func()
+	Restore  func()
 	Close    func()
 }
 
@@ -523,6 +524,7 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("POST /api/window/minimize", s.handleWindowAction("minimize"))
 	mux.HandleFunc("POST /api/window/maximize", s.handleWindowAction("maximize"))
+	mux.HandleFunc("POST /api/window/restore", s.handleWindowAction("restore"))
 	mux.HandleFunc("POST /api/window/close", s.handleWindowAction("close"))
 
 	mux.HandleFunc("/", s.handleStatic)
@@ -2474,6 +2476,8 @@ func (s *Server) handleWindowAction(action string) http.HandlerFunc {
 			callback = actions.Minimize
 		case "maximize":
 			callback = actions.Maximize
+		case "restore":
+			callback = actions.Restore
 		case "close":
 			callback = actions.Close
 		}

@@ -68,10 +68,11 @@ func TestBridgeSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	minimized, maximized, closed := 0, 0, 0
+	minimized, maximized, restored, closed := 0, 0, 0, 0
 	server.SetWindowActions(bridge.WindowActions{
 		Minimize: func() { minimized++ },
 		Maximize: func() { maximized++ },
+		Restore:  func() { restored++ },
 		Close:    func() { closed++ },
 	})
 	base, err := server.Start()
@@ -120,6 +121,11 @@ func TestBridgeSmoke(t *testing.T) {
 	status, settings := request("PUT", "/api/settings", map[string]any{"theme": "dark", "language": "en"})
 	if status != 200 || settings["theme"] != "dark" || settings["language"] != "en" {
 		t.Fatalf("settings status=%d payload=%v", status, settings)
+	}
+
+	status, _ = request("POST", "/api/window/restore", nil)
+	if status != 200 || restored != 1 {
+		t.Fatalf("window restore status=%d restored=%d", status, restored)
 	}
 
 	status, models := request("POST", "/api/models", map[string]any{"provider": "smoke", "id": "model-1", "name": "Smoke", "nativeThinking": true})
