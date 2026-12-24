@@ -65,6 +65,8 @@ const STRINGS = {
   noProject: ["未绑定项目", "No project"],
   task: ["任务", "Task"],
   queueBadge: ["排队 #{number}", "Queued #{number}"],
+  steerBadge: ["插话", "Steer"],
+  queueSend: ["排队发送", "Queue follow-up"],
   queueSteer: ["立即发送", "Steer"],
   queueEdit: ["拉回编辑", "Edit"],
   queueUp: ["上移", "Move up"],
@@ -185,6 +187,16 @@ const STRINGS = {
   latestVersion: ["当前已是最新版本", "You are on the latest version"],
   autoUpdate: ["自动检查更新", "Automatically check for updates"],
   autoUpdateDesc: ["启动时后台检测新版本发布", "Check for new releases in the background at launch"],
+  checkingForUpdates: ["正在检查更新…", "Checking for updates…"],
+  updateAvailable: ["发现新版本 {version}", "Version {version} is available"],
+  updateFailed: ["检查更新失败：{message}", "Failed to check for updates: {message}"],
+  downloadUpdate: ["下载并安装", "Download and install"],
+  downloadingUpdate: ["正在下载更新…", "Downloading update…"],
+  installingUpdate: ["正在安装更新…", "Installing update…"],
+  updateRestarting: ["更新已下载，应用即将自动重启完成安装", "Update downloaded. The app will restart to finish installing."],
+  updateInstallFailed: ["下载或安装更新失败：{message}", "Failed to download or install the update: {message}"],
+  releaseNotes: ["更新说明", "Release notes"],
+  publishedAt: ["发布日期", "Published"],
   settingsSaved: ["设置已保存", "Settings saved"],
   projectModalTitle: ["创建项目", "Create project"],
   projectName: ["项目名称", "Project name"],
@@ -357,6 +369,7 @@ Object.assign(STRINGS, {
   closeWindow: ["关闭窗口", "Close window"],
   send: ["发送", "Send"],
   stop: ["停止生成", "Stop generating"],
+  queueSend: ["排队发送", "Queue follow-up"],
   more: ["更多操作", "More actions"],
   queueSteer: ["立即发送", "Steer"],
   queueEdit: ["拉回编辑", "Edit"],
@@ -1238,6 +1251,9 @@ function ensureState() {
   state.extFormOpen = Boolean(state.extFormOpen);
   state.skillFormOpen = Boolean(state.skillFormOpen);
   state.newModel = state.newModel || { api: "openai", nativeThink: true };
+  state.updateInfo = state.updateInfo && typeof state.updateInfo === "object" ? state.updateInfo : null;
+  state.updateChecking = Boolean(state.updateChecking);
+  state.updateDownloading = Boolean(state.updateDownloading);
 
   const legacyShortcuts = new Map((Array.isArray(state.shortcuts) ? state.shortcuts : []).map((item) => [item.id, item.keys]));
   const savedShortcuts = state._savedShortcutKeys || {};
@@ -1544,6 +1560,11 @@ async function bootstrap() {
       const activeHistory = activeConv();
       if (activeHistory?.sessionId) void loadSessionDetail(activeHistory);
       renderSettingsBadge();
+      if (state.autoUpdate !== false) {
+        setTimeout(() => {
+          if (state.backendOnline) void checkForUpdates({ silent: true });
+        }, 3000);
+      }
       return;
     } catch (error) {
       lastError = error;
@@ -1554,6 +1575,66 @@ async function bootstrap() {
   closeChatStream();
   showToast(t("backendUnavailable", { message: lastError?.message || String(lastError || "") }), "danger", 3200);
   renderSettingsBadge();
+}
+
+async function checkForUpdates(options = {}) {
+  if (!state.backendOnline) {
+    if (!options.silent) showToast(t("backendUnavailable", { message: "offline" }), "danger", 2600);
+    return null;
+  }
+  if (state.updateChecking) return state.updateInfo;
+  state.updateChecking = true;
+  if (state.activeSettingTab === "updates") renderSettingsPane();
+  try {
+    const data = await API.request("/api/update/check", { timeout: 15000 });
+    state.updateInfo = data && typeof data === "object" ? data : null;
+    renderSettingsBadge();
+    if (state.activeSettingTab === "updates") renderSettingsPane();
+    if (!options.silent) {
+      if (state.updateInfo?.updateAvailable) {
+        showToast(t("updateAvailable", { version: state.updateInfo.latestVersion || "" }), "info", 2600);
+      } else {
+        showToast(t("latestVersion"), "success", 1800);
+      }
+    }
+    return state.updateInfo;
+  } catch (error) {
+    if (!options.silent) {
+      showToast(t("updateFailed", { message: error?.message || String(error) }), "danger", 3200);
+    }
+    return null;
+  } finally {
+    state.updateChecking = false;
+    if (state.activeSettingTab === "updates") renderSettingsPane();
+  }
+}
+
+async function downloadAndInstallUpdate() {
+  if (!state.updateInfo?.updateAvailable || state.updateDownloading) return;
+  state.updateDownloading = true;
+  if (state.activeSettingTab === "updates") renderSettingsPane();
+  try {
+    const download = await API.request("/api/update/download", {
+      method: "POST",
+      timeout: 180000,
+      body: {}
+    });
+    if (!download?.path) throw new Error("download response did not include a path");
+    await API.request("/api/update/install", {
+      method: "POST",
+      timeout: 30000,
+      body: { path: download.path }
+    });
+    showToast(t("updateRestarting"), "success", 4000);
+    setTimeout(() => {
+      API.request("/api/window/close", { method: "POST", body: {}, timeout: 2000 }).catch(() => {});
+    }, 1500);
+  } catch (error) {
+    showToast(t("updateInstallFailed", { message: error?.message || String(error) }), "danger", 3600);
+  } finally {
+    state.updateDownloading = false;
+    if (state.activeSettingTab === "updates") renderSettingsPane();
+  }
 }
 
 async function loadSessionsWhenReady(maxAttempts = 40) {
@@ -1680,6 +1761,10 @@ function renderSettingsBadge() {
   if (!badge) return;
   badge.textContent = state.backendOnline ? t("apiBadge") : t("localBadge");
   badge.title = state.backendOnline ? "Go API" : "state.js";
+  const updatesTab = document.querySelector('[data-stab="updates"]');
+  if (updatesTab) updatesTab.classList.toggle("update-available", Boolean(state.updateInfo?.updateAvailable));
+  const settingsButton = $("btnOpenSettings");
+  if (settingsButton) settingsButton.classList.toggle("update-available", Boolean(state.updateInfo?.updateAvailable));
 }
 
 function renderAll() {
@@ -2185,6 +2270,15 @@ function extractPathAtPoint(clientX, clientY, scopeEl) {
   return candidates[0] || "";
 }
 
+function canShowTurnActions(conversation, turn) {
+  if (!conversation || !turn) return false;
+  if (conversation.running || conversation.pending) return false;
+  if (turn.pending || turn.diffSettledPending) return false;
+  if (activeRuns.get(conversation.id)) return false;
+  if ((turn.tools || []).some((tool) => tool.running)) return false;
+  return true;
+}
+
 function renderMessages() {
   const inner = $("messagesInner");
   const dots = $("nodeDots");
@@ -2288,7 +2382,7 @@ function renderMessages() {
           </div>` : ""}
         <div class="msg-text">${reply}</div>
         ${filesSummaryHtml(files, turn.id)}
-        <div class="msg-actions" style="margin-top:4px">
+        <div class="msg-actions" style="margin-top:4px"${canShowTurnActions(conversation, turn) ? "" : " hidden"}>
           <button class="msg-act-btn" type="button" data-mact="copy" data-tt-key="copyReply">
             <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
@@ -2332,18 +2426,18 @@ function renderMessages() {
       event.stopPropagation();
       openFileContextMenu(filePath, event.clientX, event.clientY, conversation);
     });
-    section.querySelector('[data-mact="copy"]').onclick = async () => {
+    section.querySelector('[data-mact="copy"]')?.addEventListener("click", async () => {
       await copyText(turn.reply || "");
       showToast(t("copied"), "success", 1400);
-    };
-    section.querySelector('[data-mact="quote"]').onclick = () => {
+    });
+    section.querySelector('[data-mact="quote"]')?.addEventListener("click", () => {
       const input = $("composerInput");
       const firstLine = String(turn.reply || "").split("\n").find(Boolean) || "";
       input.value = `> ${firstLine.replace(/^#+\s*/, "")}\n\n${input.value}`;
       input.focus();
       showToast(t("quoted"), "info", 1400);
-    };
-    section.querySelector('[data-mact="fork"]').onclick = () => forkConversation(conversation, index);
+    });
+    section.querySelector('[data-mact="fork"]')?.addEventListener("click", () => forkConversation(conversation, index));
     inner.appendChild(section);
   });
   refreshTooltips(inner);
@@ -2472,12 +2566,13 @@ function renderQueue() {
   bar.innerHTML = "";
   items.forEach(({ item, index }, displayIndex) => {
     const row = document.createElement("div");
-    row.className = "queue-item";
+    row.className = `queue-item${item.kind === "steer" ? " queue-item-steer" : ""}`;
+    const badge = item.kind === "steer" ? t("steerBadge") : t("queuedBadge", { number: displayIndex + 1 });
     row.innerHTML = `
-      <span class="queue-badge">${t("queuedBadge", { number: displayIndex + 1 })}</span>
+      <span class="queue-badge">${badge}</span>
       <span class="queue-text">${(item.skills || []).length ? `<span style="color:var(--accent)">${(item.skills || []).map((s) => `✦ ${escapeHtml(s)}`).join(" ")}</span> ` : ""}${escapeHtml(item.text)}</span>
       <span class="queue-actions">
-        <button class="queue-btn steer" type="button" data-qact="steer" data-tt-key="queueSteer">${t("queueSteer")}</button>
+        ${item.kind === "steer" ? "" : `<button class="queue-btn steer" type="button" data-qact="steer" data-tt-key="queueSteer">${t("queueSteer")}</button>`}
         <button class="queue-btn" type="button" data-qact="edit" data-tt-key="queueEdit">${t("queueEdit")}</button>
         <span class="queue-updown">
           <button class="queue-btn icon-only" type="button" data-qact="up" data-tt-key="queueUp">↑</button>
@@ -2485,49 +2580,131 @@ function renderQueue() {
         </span>
         <button class="queue-btn" type="button" data-qact="delete" data-tt-key="queueDelete">${t("queueDelete")}</button>
       </span>`;
-    row.querySelector('[data-qact="steer"]').onclick = () => steerQueueItem(index, item.id);
-    row.querySelector('[data-qact="edit"]').onclick = () => {
-      const [item] = state.queue.splice(index, 1);
-      $("composerInput").value = item.text;
-      state.selectedSkills = Array.isArray(item.skills) ? [...item.skills] : [];
-      renderSkills();
-      $("composerInput").focus();
-      renderQueue();
-    };
-    row.querySelector('[data-qact="up"]').onclick = () => moveQueueItem(index, -1);
-    row.querySelector('[data-qact="down"]').onclick = () => moveQueueItem(index, 1);
-    row.querySelector('[data-qact="delete"]').onclick = () => {
-      state.queue.splice(index, 1);
-      renderQueue();
-    };
+    row.querySelector('[data-qact="steer"]')?.addEventListener("click", () => void steerQueueItem(item.id));
+    row.querySelector('[data-qact="edit"]').onclick = () => void editQueueItem(item.id);
+    row.querySelector('[data-qact="up"]').onclick = () => void moveQueueItem(item.id, -1);
+    row.querySelector('[data-qact="down"]').onclick = () => void moveQueueItem(item.id, 1);
+    row.querySelector('[data-qact="delete"]').onclick = () => void deleteQueueItem(item.id);
     bar.appendChild(row);
   });
   refreshTooltips(bar);
 }
 
-function moveQueueItem(index, delta) {
-  const item = state.queue[index];
-  if (!item) return;
-  const siblings = state.queue
-    .map((entry, entryIndex) => ({ entry, entryIndex }))
-    .filter(({ entry }) => entry.conversationId === item.conversationId);
-  const position = siblings.findIndex(({ entryIndex }) => entryIndex === index);
-  const target = siblings[position + delta];
-  if (!target) return;
-  state.queue[index] = target.entry;
-  state.queue[target.entryIndex] = item;
+function queuedItemsFor(conversation) {
+  if (!conversation) return [];
+  return state.queue.filter((item) => item.conversationId === conversation.id);
+}
+
+function replaceConversationQueue(conversation, items) {
+  state.queue = state.queue.filter((item) => item.conversationId !== conversation.id).concat(items);
   renderQueue();
 }
 
-async function steerQueueItem(index, expectedId) {
-  let item = expectedId ? state.queue.find((entry) => entry.id === expectedId) : state.queue[index];
-  if (!item) item = state.queue[index];
+async function clearBackendQueue(conversation) {
+  if (!state.backendOnline || !conversation) return { steering: [], followUp: [] };
+  return API.request("/api/chat/queue/clear", {
+    method: "POST",
+    timeout: 15000,
+    body: {
+      sessionId: conversation.sessionId || "",
+      sessionPath: conversation.sessionPath || ""
+    }
+  });
+}
+
+async function submitQueuedItem(conversation, item, behavior) {
+  const skills = Array.isArray(item.skills) ? item.skills : [];
+  const payloadText = item.payloadText || withSkillCommands(item.text, skills);
+  const response = await API.request("/api/chat/send", {
+    method: "POST",
+    timeout: 30000,
+    body: buildChatPayload(conversation, payloadText, item.attachments || [], {
+      streamingBehavior: behavior,
+      skills: [...skills]
+    })
+  });
+  syncConversationSession(conversation, response);
+  return response;
+}
+
+async function rewriteBackendQueue(conversation, nextItems, preferred = null) {
+  if (!state.backendOnline || !conversation) return;
+  conversation.queueRewriteDepth = (conversation.queueRewriteDepth || 0) + 1;
+  try {
+    await clearBackendQueue(conversation);
+    for (const queued of nextItems) {
+      if (preferred && queued.id === preferred.id) continue;
+      await submitQueuedItem(conversation, queued, queued.kind === "steer" ? "steer" : "followUp");
+    }
+    if (preferred) await submitQueuedItem(conversation, preferred, "steer");
+  } finally {
+    conversation.queueRewriteDepth = Math.max(0, (conversation.queueRewriteDepth || 1) - 1);
+    renderQueue();
+  }
+}
+
+async function deleteQueueItem(itemId) {
+  const item = state.queue.find((entry) => entry.id === itemId);
   if (!item) return;
-  const itemIndex = state.queue.indexOf(item);
-  const conversation = state.conversations.find((entry) => entry.id === item.conversationId) || activeConv();
-  state.queue.splice(itemIndex, 1);
-  renderQueue();
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const next = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
+  replaceConversationQueue(conversation, next);
+  if (!state.backendOnline || !conversation.running) return;
+  try {
+    await rewriteBackendQueue(conversation, next);
+  } catch (error) {
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function editQueueItem(itemId) {
+  const item = state.queue.find((entry) => entry.id === itemId);
+  if (!item) return;
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const next = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
+  replaceConversationQueue(conversation, next);
+  $("composerInput").value = item.text;
+  state.selectedSkills = Array.isArray(item.skills) ? [...item.skills] : [];
+  renderSkills();
+  $("composerInput").focus();
+  if (!state.backendOnline || !conversation.running) return;
+  try {
+    await rewriteBackendQueue(conversation, next);
+  } catch (error) {
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function moveQueueItem(itemId, delta) {
+  const item = state.queue.find((entry) => entry.id === itemId);
+  if (!item) return;
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const items = queuedItemsFor(conversation);
+  const position = items.findIndex((entry) => entry.id === itemId);
+  const target = items[position + delta];
+  if (position < 0 || !target) return;
+  items[position] = target;
+  items[position + delta] = item;
+  replaceConversationQueue(conversation, items);
+  if (!state.backendOnline || !conversation.running) return;
+  try {
+    await rewriteBackendQueue(conversation, items);
+  } catch (error) {
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function steerQueueItem(itemId) {
+  const item = state.queue.find((entry) => entry.id === itemId);
+  if (!item) return;
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const others = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
   if (!state.backendOnline) {
+    replaceConversationQueue(conversation, others);
     if (conversation.running) {
       conversation.runToken = (conversation.runToken || 0) + 1;
       conversation.running = false;
@@ -2542,25 +2719,20 @@ async function steerQueueItem(index, expectedId) {
     showToast(t("steered"), "success", 1400);
     return;
   }
+  if (!conversation.running) {
+    replaceConversationQueue(conversation, others);
+    dispatchTurn(conversation, item.text, item.attachments || [], item.skills || []);
+    showToast(t("steered"), "success", 1400);
+    return;
+  }
+  replaceConversationQueue(conversation, others);
   rememberSteeredMessage(conversation, item.text);
   try {
-    await captureAndStoreQueuedBaseline(conversation);
-    const response = await API.request("/api/chat/steer", {
-      method: "POST",
-      timeout: 30000,
-      body: buildChatPayload(conversation, withSkillCommands(item.text, item.skills || []), item.attachments || [], {
-        streamingBehavior: "steer",
-        skills: [...(item.skills || [])]
-      })
-    });
-    syncConversationSession(conversation, response);
+    await rewriteBackendQueue(conversation, others, item);
     showToast(t("steered"), "success", 1400);
   } catch (error) {
     forgetSteeredMessage(conversation, item.text);
-    if (!state.queue.some((entry) => entry.id === item.id)) {
-      state.queue.splice(Math.min(itemIndex, state.queue.length), 0, item);
-    }
-    renderQueue();
+    replaceConversationQueue(conversation, queuedItemsFor(conversation).concat(item));
     showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
   }
 }
@@ -3967,16 +4139,35 @@ function renderSettingsPane() {
       renderSettingsPane();
     }));
   } else if (state.activeSettingTab === "updates") {
+    const info = state.updateInfo;
+    const available = Boolean(info?.updateAvailable);
+    const notes = String(info?.body || "").trim();
+    const shortNotes = notes.length > 400 ? `${notes.slice(0, 400)}…` : notes;
+    const published = info?.publishedAt
+      ? new Date(info.publishedAt).toLocaleDateString(state.language === "en" ? "en-US" : "zh-CN")
+      : "";
     pane.innerHTML = `
       <div class="setting-row">
         <div><div style="font-weight:500">${t("currentVersion")}</div><div class="setting-desc" style="font-family:var(--mono)">Pi Desktop v${escapeHtml(state.version || "0.1.0")}</div></div>
-        <button id="btnCheckUpdates" class="primary-btn" type="button">${t("checkUpdates")}</button>
+        <button id="btnCheckUpdates" class="primary-btn" type="button"${state.updateChecking ? " disabled" : ""}>${escapeHtml(state.updateChecking ? t("checkingForUpdates") : t("checkUpdates"))}</button>
       </div>
+      ${available ? `
+        <div class="update-card">
+          <div class="update-card-head">
+            <div>
+              <div class="update-card-title">${escapeHtml(t("updateAvailable", { version: info.latestVersion || "" }))}</div>
+              ${published ? `<div class="setting-desc">${escapeHtml(t("publishedAt"))} · ${escapeHtml(published)}</div>` : ""}
+            </div>
+            <button id="btnInstallUpdate" class="primary-btn" type="button"${state.updateDownloading ? " disabled" : ""}>${escapeHtml(state.updateDownloading ? t("downloadingUpdate") : t("downloadUpdate"))}</button>
+          </div>
+          ${shortNotes ? `<div class="update-notes"><div class="setting-desc" style="margin-bottom:4px">${escapeHtml(t("releaseNotes"))}</div><pre>${escapeHtml(shortNotes)}</pre></div>` : ""}
+        </div>` : ""}
       <div class="setting-row">
         <div><div style="font-weight:500">${t("autoUpdate")}</div><div class="setting-desc">${t("autoUpdateDesc")}</div></div>
         <span id="slotAutoUpdate"></span>
       </div>`;
-    $("btnCheckUpdates").onclick = () => showToast(t("latestVersion"), "success", 1800);
+    $("btnCheckUpdates").onclick = () => { if (!state.updateChecking) void checkForUpdates(); };
+    $("btnInstallUpdate")?.addEventListener("click", () => { void downloadAndInstallUpdate(); });
     $("slotAutoUpdate").appendChild(createSwitch(state.autoUpdate, (value) => {
       state.autoUpdate = value;
       scheduleSettingsSave();
@@ -4208,7 +4399,7 @@ function selectConversation(id) {
   const files = collectConvFiles(conversation);
   if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
   renderAll();
-  if (conversation.running) setRunningUI(true);
+  if (conversation.running || activeRuns.get(conversation.id)) setRunningUI(true);
   else setRunningUI(false);
   void loadSessionDetail(conversation);
 }
@@ -4346,7 +4537,7 @@ async function forkConversation(conversation, turnIndex = null) {
     ? conversation.turns[turnIndex]
     : conversation.turns[conversation.turns.length - 1];
   const entryId = targetTurn?.entryId
-    || (activeRun?.conversationId === conversation.id ? activeRun.entryId : "")
+    || (activeRuns.get(conversation.id)?.entryId || "")
     || conversation.lastEntryId;
   if (!entryId) {
     showToast(t("forkEntryMissing"), "danger", 2600);
@@ -4555,7 +4746,7 @@ const ICON_STOP = `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="6.5"
 const ICON_MAX = `<svg class="icon" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>`;
 const ICON_RESTORE = `<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="7" width="12" height="12" rx="1.5"/><path d="M8 7V5a1.5 1.5 0 0 1 1.5-1.5H18a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 18 15h-2"/></svg>`;
 
-let activeRun = null;
+const activeRuns = new Map();
 const sessionDetailRequests = new Map();
 let chatEventSource = null;
 let chatStreamPromise = null;
@@ -4570,9 +4761,11 @@ function setRunningUI(running) {
   state.isRunning = running;
   const button = $("btnSend");
   if (!button) return;
-  button.classList.toggle("running", Boolean(running));
-  button.innerHTML = running ? ICON_STOP : ICON_SEND;
-  button.dataset.ttKey = running ? "stop" : "send";
+  const hasDraft = Boolean(($("composerInput")?.value || "").trim()) || (state.attachments || []).length > 0;
+  const showStop = Boolean(running) && !hasDraft;
+  button.classList.toggle("running", showStop);
+  button.innerHTML = showStop ? ICON_STOP : ICON_SEND;
+  button.dataset.ttKey = showStop ? "stop" : running ? "queueSend" : "send";
   refreshTooltips(button.parentElement || document);
 }
 
@@ -4683,11 +4876,17 @@ async function ensureChatStream() {
   return connectChatStream();
 }
 
+function runTargetFor(conversation) {
+  if (!conversation) return null;
+  const run = activeRuns.get(conversation.id);
+  if (!run) return null;
+  const turn = (conversation.turns || []).find((item) => item.id === run.turnId);
+  return turn ? { conversation, turn, run } : null;
+}
+
 function activeRunTarget() {
-  if (!activeRun) return null;
-  const conversation = state.conversations.find((item) => item.id === activeRun.conversationId);
-  const turn = conversation?.turns.find((item) => item.id === activeRun.turnId);
-  return conversation && turn ? { conversation, turn } : null;
+  const conversation = state.conversations.find((item) => item.id === state.activeConvId);
+  return runTargetFor(conversation);
 }
 
 let userPinnedBottom = true;
@@ -4723,20 +4922,20 @@ function syncConversationSession(conversation, payload = {}) {
 }
 
 function syncBridgeStatus(status = {}, allowIdleFinalize = false) {
-  const conversation = activeRunTarget()?.conversation
-    || state.conversations.find((item) =>
+  const conversation = state.conversations.find((item) =>
       (status.sessionId && (item.sessionId === status.sessionId || item.id === status.sessionId))
       || (status.sessionPath && item.sessionPath && item.sessionPath === status.sessionPath)
-    );
+    ) || state.conversations.find((item) => item.id === state.activeConvId);
   if (!conversation) return;
   syncConversationSession(conversation, status);
-  if (status.running && !activeRun) {
+  const run = activeRuns.get(conversation.id);
+  if (status.running && !run) {
     conversation.running = true;
     renderSidebar();
     if (conversation.id === state.activeConvId) setRunningUI(true);
   }
-  if (allowIdleFinalize && status.running === false && activeRun) {
-    const target = activeRunTarget();
+  if (allowIdleFinalize && status.running === false && run) {
+    const target = runTargetFor(conversation);
     if (target) finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(status.aborted) });
   }
 }
@@ -4903,46 +5102,46 @@ function mergeTurnTools(turn, incoming = []) {
   }
 }
 
-function applyAssistantMessage(turn, message) {
+function applyAssistantMessage(turn, message, run = null) {
   if (!turn || !message || message.role !== "assistant") return;
   const finalReply = contentText(message.content);
   const finalThinking = extractMessageThinking(message);
-  if (activeRun) {
+  if (run) {
     if (finalReply) {
-      activeRun.messageText = finalReply;
-      turn.reply = `${activeRun.replyPrefix || ""}${finalReply}`;
-    } else if (activeRun.messageText) {
-      turn.reply = `${activeRun.replyPrefix || ""}${activeRun.messageText}`;
+      run.messageText = finalReply;
+      turn.reply = `${run.replyPrefix || ""}${finalReply}`;
+    } else if (run.messageText) {
+      turn.reply = `${run.replyPrefix || ""}${run.messageText}`;
     }
     if (finalThinking) {
-      activeRun.thinkingText = finalThinking;
-      turn.thinking = `${activeRun.thinkingPrefix || ""}${finalThinking}`;
-    } else if (activeRun.thinkingText) {
-      turn.thinking = `${activeRun.thinkingPrefix || ""}${activeRun.thinkingText}`;
+      run.thinkingText = finalThinking;
+      turn.thinking = `${run.thinkingPrefix || ""}${finalThinking}`;
+    } else if (run.thinkingText) {
+      turn.thinking = `${run.thinkingPrefix || ""}${run.thinkingText}`;
     }
-    activeRun.replyPrefix = String(turn.reply || "");
-    activeRun.messageText = "";
-    activeRun.thinkingPrefix = String(turn.thinking || "");
-    activeRun.thinkingText = "";
-    activeRun.segmentChars = 0;
+    run.replyPrefix = String(turn.reply || "");
+    run.messageText = "";
+    run.thinkingPrefix = String(turn.thinking || "");
+    run.thinkingText = "";
+    run.segmentChars = 0;
   } else if (finalReply) {
     turn.reply = String(turn.reply || "") + finalReply;
   } else if (finalThinking) {
     turn.thinking = String(turn.thinking || "") + finalThinking;
   }
   mergeTurnTools(turn, extractMessageTools(message));
-  applyUsageMetrics(activeRunTarget()?.conversation || activeConv(), message.usage, { streaming: true });
-  if (activeRun && message.usage && typeof message.usage === "object") {
+  applyUsageMetrics(run ? state.conversations.find((item) => item.id === run.conversationId) : activeConv(), message.usage, { streaming: true });
+  if (run && message.usage && typeof message.usage === "object") {
     const usage = message.usage.usage && typeof message.usage.usage === "object" ? message.usage.usage : message.usage;
     const output = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens);
     if (output != null && output > 0) {
-      activeRun.completedOutputTokens = (Number(activeRun.completedOutputTokens) || 0) + output;
-      activeRun.partialMessageOutput = 0;
+      run.completedOutputTokens = (Number(run.completedOutputTokens) || 0) + output;
+      run.partialMessageOutput = 0;
     }
-    activeRun.lastMessageEndKey = String(message.timestamp || message.id || `end_${activeRun.completedMessageCount = (activeRun.completedMessageCount || 0) + 1}`);
-  } else if (activeRun) {
-    activeRun.completedMessageCount = (activeRun.completedMessageCount || 0) + 1;
-    activeRun.lastMessageEndKey = `end_${activeRun.completedMessageCount}`;
+    run.lastMessageEndKey = String(message.timestamp || message.id || `end_${run.completedMessageCount = (run.completedMessageCount || 0) + 1}`);
+  } else if (run) {
+    run.completedMessageCount = (run.completedMessageCount || 0) + 1;
+    run.lastMessageEndKey = `end_${run.completedMessageCount}`;
   }
 }
 
@@ -5017,7 +5216,7 @@ function recordStreamDelta(conversation, run, deltaText) {
 
 function refreshLiveMetrics() {
   const target = activeRunTarget();
-  const run = activeRun;
+  const run = target?.run || null;
   if (!target || !run?.firstTokenAt) return;
   updateLiveTokenSpeed(target.conversation, run);
   if (target.conversation.id === state.activeConvId) renderTopbar();
@@ -5034,7 +5233,7 @@ function applyUsageMetrics(conversation, rawUsage, options = {}) {
     null,
     conversation.contextWindow || modelContextWindow(usage.provider || rawUsage.provider, usage.model || rawUsage.model)
   );
-  const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
+  const run = activeRuns.get(conversation.id) || null;
   if (run) {
     if (output > 0) {
       if (!options.final) run.partialMessageOutput = output;
@@ -5113,51 +5312,148 @@ function mergeTurnFiles(turn, files) {
 function handleEntryAppended(event) {
   const entry = event.entry || event.data?.entry;
   if (!entry?.id) return;
-  const conversation = activeRunTarget()?.conversation
-    || state.conversations.find((item) => item.sessionId && item.sessionId === event.sessionId)
-    || activeConv();
+  const conversation = resolveEventConversation(event) || activeConv();
   if (conversation) conversation.lastEntryId = String(entry.id);
-  if (!activeRun) return;
-  const target = activeRunTarget();
+  const target = runTargetFor(conversation);
   if (!target) return;
+  const run = target.run;
   const role = entry.message?.role;
   if (entry.type === "message" && role === "user") {
     const entryText = contentText(entry.message.content);
     if (!target.turn.entryId || !entryText || entryText === target.turn.user) {
       target.turn.entryId = String(entry.id);
-      activeRun.entryId = String(entry.id);
+      run.entryId = String(entry.id);
     }
   } else if (entry.type === "message" && role === "assistant" && !target.turn.assistantEntryId) {
     target.turn.assistantEntryId = String(entry.id);
   }
 }
 
+function normalizeQueueText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function queueTextMatches(item, text) {
+  if (!item) return false;
+  const incoming = normalizeQueueText(text);
+  if (!incoming) return false;
+  const candidates = [item.payloadText, item.piText, item.text]
+    .filter(Boolean)
+    .map(normalizeQueueText)
+    .filter(Boolean);
+  if (candidates.some((candidate) => candidate === incoming)) return true;
+  if (candidates.some((candidate) => candidate.length >= 8 && incoming.includes(candidate))) return true;
+  const plain = normalizeQueueText(String(item.text || "").replace(/^\/skill:\S+\s*/gm, ""));
+  return Boolean(plain && plain.length >= 8 && incoming.includes(plain));
+}
+
+function rememberDeliveredQueueItem(conversation, item) {
+  if (!conversation || !item) return;
+  if (!Array.isArray(conversation.deliveredQueueItems)) conversation.deliveredQueueItems = [];
+  if (!conversation.deliveredQueueItems.some((entry) => entry.id === item.id)) {
+    conversation.deliveredQueueItems.push({ ...item, deliveredAt: Date.now() });
+  }
+}
+
+function takeDeliveredQueueItem(conversation, text) {
+  if (!conversation) return null;
+  const now = Date.now();
+  conversation.deliveredQueueItems = (conversation.deliveredQueueItems || [])
+    .filter((item) => now - (item.deliveredAt || now) < 120000);
+  const index = conversation.deliveredQueueItems.findIndex((item) => queueTextMatches(item, text));
+  if (index >= 0) return conversation.deliveredQueueItems.splice(index, 1)[0];
+  const queueIndex = state.queue.findIndex((item) =>
+    item.conversationId === conversation.id && queueTextMatches(item, text)
+  );
+  if (queueIndex >= 0) return state.queue.splice(queueIndex, 1)[0];
+  return null;
+}
+
+function handleUserMessageStart(conversation, message) {
+  if (!conversation) return;
+  const rawText = contentText(message?.content);
+  const run = activeRuns.get(conversation.id) || null;
+  if (!run) return;
+  if (!run.userPromptSeen) {
+    run.userPromptSeen = true;
+    const target = runTargetFor(conversation);
+    if (target && rawText && (!target.turn.user || target.turn.user === t("imageMessage"))) {
+      target.turn.user = rawText;
+    }
+    return;
+  }
+  const delivered = takeDeliveredQueueItem(conversation, rawText);
+  const text = String(delivered?.text || rawText || "").trim();
+  if (!text) return;
+  const previous = runTargetFor(conversation)?.turn;
+  if (previous) {
+    previous.pending = false;
+    for (const tool of previous.tools || []) tool.running = false;
+    if (!previous.duration || previous.duration === t("running")) {
+      previous.duration = fmtDuration((performance.now() - (run.turnStartedAt || run.startedAt || performance.now())) / 1000);
+    }
+  }
+  const turn = createTurnRecord(text, delivered?.attachments || [], delivered?.skills || []);
+  turn.pending = true;
+  conversation.turns.push(turn);
+  conversation.running = true;
+  run.turnId = turn.id;
+  run.turn = turn;
+  run.entryId = "";
+  run.replyPrefix = "";
+  run.messageText = "";
+  run.thinkingPrefix = "";
+  run.thinkingText = "";
+  run.segmentChars = 0;
+  run.responseStartedAt = null;
+  run.firstTokenAt = null;
+  run.ttftSeconds = null;
+  run.requestStartedAt = performance.now();
+  run.turnStartedAt = performance.now();
+  conversation.metrics = conversation.metrics || {};
+  conversation.metrics.ttft = "—";
+  conversation.metrics.tps = "— token/s";
+  renderQueue();
+  if (conversation.id === state.activeConvId) {
+    setRunningUI(true);
+    scheduleStreamRender(conversation);
+  }
+  renderSidebar();
+}
+
 function handleMessageStart(event) {
-  const target = activeRunTarget();
-  if (!target) return;
-  const { conversation, turn } = target;
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
   const message = event.message;
+  if (message?.role === "user") {
+    handleUserMessageStart(conversation, message);
+    return;
+  }
+  const target = runTargetFor(conversation);
+  if (!target) return;
+  const { turn, run } = target;
   if (message?.role === "assistant") {
-    markResponseStart(conversation, activeRun, performance.now());
-    activeRun.messageSeq = (activeRun.messageSeq || 0) + 1;
-    activeRun.segmentChars = 0;
-    if (!activeRun.usageByMessage) activeRun.usageByMessage = new Map();
-    activeRun.replyPrefix = String(turn.reply || "");
-    activeRun.messageText = contentText(message.content);
-    activeRun.thinkingPrefix = String(turn.thinking || "");
-    activeRun.thinkingText = extractMessageThinking(message);
-    if (activeRun.messageText) turn.reply = `${activeRun.replyPrefix}${activeRun.messageText}`;
-    if (activeRun.thinkingText) turn.thinking = `${activeRun.thinkingPrefix}${activeRun.thinkingText}`;
+    markResponseStart(conversation, run, performance.now());
+    run.messageSeq = (run.messageSeq || 0) + 1;
+    run.segmentChars = 0;
+    if (!run.usageByMessage) run.usageByMessage = new Map();
+    run.replyPrefix = String(turn.reply || "");
+    run.messageText = contentText(message.content);
+    run.thinkingPrefix = String(turn.thinking || "");
+    run.thinkingText = extractMessageThinking(message);
+    if (run.messageText) turn.reply = `${run.replyPrefix}${run.messageText}`;
+    if (run.thinkingText) turn.thinking = `${run.thinkingPrefix}${run.thinkingText}`;
     mergeTurnTools(turn, extractMessageTools(message));
     scheduleStreamRender(conversation);
   }
 }
 
 function handleMessageUpdate(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
-  const { conversation, turn } = target;
-  const run = activeRun;
+  const { turn, run } = target;
   const update = event.assistantMessageEvent || event.update || {};
   const updateType = update.type || event.updateType || "";
   if (updateType === "text_delta" || event.type === "text_delta" || event.text_delta) {
@@ -5200,9 +5496,11 @@ function handleMessageUpdate(event) {
 }
 
 function handleToolStart(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
-  markResponseStart(target.conversation, activeRun, performance.now());
+  markResponseStart(target.conversation, target.run, performance.now());
   const tool = findOrCreateTool(target.turn, event);
   tool.running = true;
   tool.ok = true;
@@ -5210,7 +5508,9 @@ function handleToolStart(event) {
 }
 
 function handleToolUpdate(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
   const tool = findOrCreateTool(target.turn, event);
   tool.running = true;
@@ -5237,7 +5537,9 @@ function isFileMutatingTool(event) {
 }
 
 function handleToolEnd(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
   const tool = findOrCreateTool(target.turn, event);
   tool.running = false;
@@ -5249,30 +5551,51 @@ function handleToolEnd(event) {
 }
 
 function handleQueueUpdate(event) {
-  const conversation = resolveEventConversation(event) || activeRunTarget()?.conversation || activeConv();
+  const conversation = resolveEventConversation(event) || activeConv();
   if (!conversation) return;
+  if (conversation.queueRewriteDepth > 0) return;
   const existing = state.queue.filter((item) => item.conversationId === conversation.id);
   const steering = Array.isArray(event.steering) ? event.steering.map((text) => String(text)) : [];
+  const followUp = Array.isArray(event.followUp) ? event.followUp.map((text) => String(text)) : [];
   for (const text of steering) consumeSteeredEcho(conversation, text);
-  const followUp = Array.isArray(event.followUp) ? event.followUp : [];
-  const next = followUp.map((text, index) => {
-    const match = existing.find((item) => item.text === text && !steering.includes(item.text));
-    return {
-      id: match?.id || `q_backend_${Date.now()}_${index}`,
-      conversationId: conversation.id,
-      text: String(text),
-      attachments: match?.attachments || [],
-      steering: false
-    };
-  });
+  const next = [];
+  let leftovers = [];
+  const reconcile = (texts, kind) => {
+    const pool = existing.filter((item) => (item.kind || "followUp") === kind);
+    const used = new Set();
+    texts.forEach((text, index) => {
+      let matchIndex = pool.findIndex((item, itemIndex) => !used.has(itemIndex) && queueTextMatches(item, text));
+      if (matchIndex === -1 && index < pool.length && !used.has(index)) matchIndex = index;
+      const match = matchIndex >= 0 ? pool[matchIndex] : null;
+      if (matchIndex >= 0) used.add(matchIndex);
+      next.push({
+        id: match?.id || `q_backend_${kind}_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`,
+        conversationId: conversation.id,
+        text: match?.text || String(text),
+        payloadText: match?.payloadText || String(text),
+        piText: String(text),
+        attachments: match?.attachments || [],
+        skills: match?.skills || [],
+        kind
+      });
+    });
+    pool.forEach((item, itemIndex) => {
+      if (!used.has(itemIndex)) leftovers.push(item);
+    });
+  };
+  reconcile(steering, "steer");
+  reconcile(followUp, "followUp");
+  for (const item of leftovers) rememberDeliveredQueueItem(conversation, item);
   state.queue = state.queue.filter((item) => item.conversationId !== conversation.id).concat(next);
   renderQueue();
 }
 
 function handleAgentEnd(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
-  const run = activeRun;
+  const run = target.run;
   const messages = Array.isArray(event.messages) ? event.messages : [];
   const assistantMessages = messages.filter((message) => message?.role === "assistant");
   const lastAssistant = [...messages].reverse().find((message) => message?.role === "assistant");
@@ -5280,9 +5603,9 @@ function handleAgentEnd(event) {
     const text = contentText(lastAssistant.content);
     const alreadyEndedCurrent = Boolean(run.lastMessageEndKey)
       && run.lastMessageEndKey === String(lastAssistant.timestamp || lastAssistant.id || run.lastMessageEndKey);
-    const alreadyEndedMessage = (run.completedMessageCount || 0) > 0 && text
-      && String(target.turn.reply || "").endsWith(text)
-      && !run.messageText;
+    const alreadyEndedMessage = Boolean(text)
+      && !String(run.messageText || "").trim()
+      && String(target.turn.reply || "").trim().endsWith(String(text).trim());
     if (text && text !== run.messageText && !alreadyEndedMessage) {
       const currentReply = String(target.turn.reply || "");
       const partial = String(run.messageText || "");
@@ -5290,7 +5613,7 @@ function handleAgentEnd(event) {
         ? currentReply.slice(0, currentReply.length - partial.length)
         : currentReply;
       run.messageText = text;
-      applyAssistantMessage(target.turn, lastAssistant);
+      applyAssistantMessage(target.turn, lastAssistant, run);
     }
     let messagesOutput = 0;
     let hasMessageUsage = false;
@@ -5655,19 +5978,16 @@ const RUN_SCOPED_EVENTS = new Set([
 ]);
 
 function eventTargetsActiveRun(event) {
-  if (!activeRun) return true;
-  const sessionId = String(event.sessionId || event.session_id || "");
-  const sessionPath = String(event.sessionPath || event.session_path || "");
-  if (activeRun.sessionId && sessionId && activeRun.sessionId === sessionId) return true;
-  if (activeRun.sessionPath && sessionPath && sameLocalPath(activeRun.sessionPath, sessionPath)) return true;
-  if ((sessionId || sessionPath) && activeRun.sessionId) return false;
+  if (event?.type === "queue_update") return true;
   const conversation = resolveEventConversation(event);
-  return !conversation || conversation.id === activeRun.conversationId;
+  if (!conversation) return false;
+  return activeRuns.has(conversation.id) || Boolean(conversation.running);
 }
 
 function settleBackgroundConversation(event) {
   const conversation = resolveEventConversation(event);
   if (!conversation) return;
+  activeRuns.delete(conversation.id);
   conversation.running = false;
   conversation.cancelled = Boolean(event.aborted);
   const last = conversation.turns?.[conversation.turns.length - 1];
@@ -5702,8 +6022,9 @@ function handleChatEvent(event) {
       }
       if (event.status === "exited") {
         const conversation = resolveEventConversation(event);
-        if (activeRun && (!conversation || conversation.id === activeRun.conversationId)) {
-          const target = activeRunTarget();
+        const runTarget = runTargetFor(conversation);
+        if (runTarget) {
+          const target = runTarget;
           if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
         } else if (conversation) {
           settleBackgroundConversation(event);
@@ -5711,10 +6032,11 @@ function handleChatEvent(event) {
       }
       break;
     case "agent_start":
-      if (activeRun) {
-        activeRun.started = true;
-        const target = activeRunTarget();
+      {
+        const conversation = resolveEventConversation(event);
+        const target = runTargetFor(conversation);
         if (target) {
+          target.run.started = true;
           target.conversation.running = true;
           if (target.conversation.id === state.activeConvId) setRunningUI(true);
         }
@@ -5732,9 +6054,10 @@ function handleChatEvent(event) {
       break;
     case "message_end":
       if (event.message?.role === "assistant") {
-        const target = activeRunTarget();
+        const conversation = resolveEventConversation(event);
+        const target = runTargetFor(conversation);
         if (target) {
-          applyAssistantMessage(target.turn, event.message);
+          applyAssistantMessage(target.turn, event.message, target.run);
           scheduleStreamRender(target.conversation);
         }
       }
@@ -5761,40 +6084,45 @@ function handleChatEvent(event) {
       handleAgentEnd(event);
       break;
     case "agent_settled":
-      let settledTurn = null;
-      let conversation = null;
-      const runBaseline = activeRun?.diffBaseline || null;
-      const runBaselineReady = activeRun?.baselineReady || null;
-      if (activeRun) {
-        const target = activeRunTarget();
-        if (target) {
-          conversation = target.conversation;
-          settledTurn = target.turn;
-          finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
-          if (!event.aborted && state.backendOnline) {
-            settledTurn.diffSettledPending = true;
-            void (async () => {
-              if (runBaselineReady) await runBaselineReady;
-              settledTurn.diffSettledPending = false;
-              if (!settledTurn.turnFilesResolved) {
-                const baseline = runBaseline || (await runBaselineReady) || conversation.diffBaseline || null;
-                await fetchTurnWorkspaceDiff(conversation, settledTurn, baseline);
-              }
-            })();
-          } else {
-            settledTurn.turnFilesResolved = true;
+      {
+        let conversation = resolveEventConversation(event) || activeConv();
+        let settledTurn = null;
+        const run = conversation ? activeRuns.get(conversation.id) : null;
+        const runBaseline = run?.diffBaseline || null;
+        const runBaselineReady = run?.baselineReady || null;
+        if (run && conversation) {
+          const target = runTargetFor(conversation);
+          if (target) {
+            settledTurn = target.turn;
+            if (!event.aborted && state.backendOnline) settledTurn.diffSettledPending = true;
+            finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
+            if (!event.aborted && state.backendOnline) {
+              void (async () => {
+                if (runBaselineReady) await runBaselineReady;
+                settledTurn.diffSettledPending = false;
+                if (!settledTurn.turnFilesResolved) {
+                  const baseline = runBaseline || (await runBaselineReady) || conversation.diffBaseline || null;
+                  await fetchTurnWorkspaceDiff(conversation, settledTurn, baseline);
+                } else if (conversation.id === state.activeConvId) {
+                  renderMessages();
+                }
+              })();
+            } else {
+              settledTurn.turnFilesResolved = true;
+            }
           }
         }
-      }
-      if (state.backendOnline) {
-        conversation = conversation || resolveEventConversation(event) || activeConv();
-        settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
-        if (conversation && settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
-          if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
-          else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
-        }
-        if (conversation && settledTurn === conversation.turns[0] && !conversation.titleSummarized && !conversation.titleChangedManually) {
-          void requestSessionSummary(conversation);
+        if (state.backendOnline) {
+          conversation = conversation || activeConv();
+          settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
+          if (conversation && !run) conversation.running = false;
+          if (conversation && settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
+            if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
+            else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
+          }
+          if (conversation && settledTurn === conversation.turns[0] && !conversation.titleSummarized && !conversation.titleChangedManually) {
+            void requestSessionSummary(conversation);
+          }
         }
       }
       break;
@@ -5802,7 +6130,11 @@ function handleChatEvent(event) {
       handleQueueUpdate(event);
       break;
     case "input":
-      if (activeRun && !activeRun.started) activeRun.started = true;
+      {
+        const conversation = resolveEventConversation(event);
+        const target = runTargetFor(conversation);
+        if (target && !target.run.started) target.run.started = true;
+      }
       break;
     case "extension_ui_request":
       handleExtensionUIRequest(event);
@@ -5817,7 +6149,7 @@ function handleChatEvent(event) {
 
 function finalizeActiveRun(conversation, turn, options = {}) {
   if (!conversation) return;
-  const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
+  const run = activeRuns.get(conversation.id) || null;
   conversation.metrics = conversation.metrics || {};
   if (run?.firstTokenAt) {
     calibrateFinalTokenSpeed(conversation, run);
@@ -5835,15 +6167,9 @@ function finalizeActiveRun(conversation, turn, options = {}) {
     for (const tool of turn.tools || []) tool.running = false;
     if (options.aborted && !String(turn.reply || "").trim()) turn.reply = t("interrupted");
     if (options.error && !String(turn.reply || "").trim()) turn.reply = `> ${options.error}`;
-    if (run) turn.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
+    if (run) turn.duration = fmtDuration((performance.now() - (run.turnStartedAt || run.startedAt)) / 1000);
   }
-  if (run && run.conversationId === conversation.id) {
-    activeRun = null;
-  }
-  if (state.backendOnline) {
-    state.queue = state.queue.filter((item) => item.conversationId !== conversation.id);
-    renderQueue();
-  }
+  if (run && run.conversationId === conversation.id) activeRuns.delete(conversation.id);
   if (conversation.id === state.activeConvId) {
     setRunningUI(false);
     renderMessages();
@@ -5987,11 +6313,9 @@ function turnIsSettling(conversation, turn) {
   return Boolean(turn?.diffSettledPending);
 }
 
-function dispatchTurn(conversation, text, attachments = [], skills = [], preBaseline = undefined) {
-  const startedAt = performance.now();
-  const turnId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const turn = {
-    id: turnId,
+function createTurnRecord(text, attachments = [], skills = []) {
+  return {
+    id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     entryId: "",
     assistantEntryId: "",
     anchor: t("taskAnchor", { title: String(text || t("imageMessage")).slice(0, 36) }),
@@ -6003,9 +6327,14 @@ function dispatchTurn(conversation, text, attachments = [], skills = [], preBase
     reply: "",
     files: [],
     turnFilesResolved: !state.backendOnline,
-    images: attachments.map((attachment) => ({ url: attachment.url, name: attachment.name })),
+    images: (attachments || []).map((attachment) => ({ url: attachment.url, name: attachment.name })),
     pending: true
   };
+}
+
+function dispatchTurn(conversation, text, attachments = [], skills = [], preBaseline = undefined) {
+  const startedAt = performance.now();
+  const turn = createTurnRecord(text, attachments, skills);
   conversation.runToken = (conversation.runToken || 0) + 1;
   turn.runToken = conversation.runToken;
   conversation.turns.push(turn);
@@ -6050,11 +6379,13 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     return;
   }
 
-  activeRun = {
+  const run = {
     conversationId: conversation.id,
     turnId: turn.id,
     startedAt,
+    turnStartedAt: startedAt,
     entryId: turn.entryId || "",
+    userPromptSeen: false,
     replyPrefix: String(turn.reply || ""),
     messageText: "",
     thinkingPrefix: String(turn.thinking || ""),
@@ -6069,23 +6400,24 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     partialMessageOutput: 0,
     started: false
   };
-  const runRef = activeRun;
+  activeRuns.set(conversation.id, run);
+  const runRef = run;
   runRef.baselineReady = (async () => {
     let baseline = preBaseline !== undefined
       ? preBaseline
       : await captureTurnDiffBaseline(conversation);
     if (baseline && typeof baseline.then === "function") baseline = await baseline;
-    if (runRef === activeRun) runRef.diffBaseline = baseline;
+    if (runRef === activeRuns.get(conversation.id)) runRef.diffBaseline = baseline;
     if (turn.diffBaseline === undefined || turn.diffBaseline === null) turn.diffBaseline = baseline;
     conversation.diffBaseline = baseline;
     return baseline;
   })();
 
   const ready = await ensureChatStream();
-  if (runRef !== activeRun || conversation.runToken !== token) return;
+  if (runRef !== activeRuns.get(conversation.id) || conversation.runToken !== token) return;
   if (!ready) {
     const message = t("streamUnavailable");
-    if (activeRun === runRef) activeRun = null;
+    if (runRef === activeRuns.get(conversation.id)) activeRuns.delete(conversation.id);
     turn.pending = false;
     turn.reply = `> ${message}`;
     turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
@@ -6098,7 +6430,7 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
   }
   // The baseline snapshot must describe the workspace before pi starts the turn.
   await runRef.baselineReady;
-  if (runRef !== activeRun || conversation.runToken !== token) return;
+  if (runRef !== activeRuns.get(conversation.id) || conversation.runToken !== token) return;
 
   try {
     const skills = Array.isArray(turn.skills) ? turn.skills : [];
@@ -6109,17 +6441,17 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
       timeout: 30000,
       body: buildChatPayload(conversation, bodyText, attachments, { skills })
     });
-    if (runRef !== activeRun && activeRun !== null) return;
+    if (runRef !== activeRuns.get(conversation.id)) return;
     if (conversation.runToken !== token) return;
     syncConversationSession(conversation, response);
-    const currentRun = activeRun || runRef;
+    const currentRun = activeRuns.get(conversation.id) || runRef;
     if (currentRun) {
       if (response?.sessionId) currentRun.sessionId = response.sessionId;
       if (response?.sessionPath) currentRun.sessionPath = response.sessionPath;
     }
     if (response?.disposition === "handled") {
       setTimeout(async () => {
-        if (activeRun === runRef && !runRef.started && runRef.conversationId === conversation.id) {
+        if (runRef === activeRuns.get(conversation.id) && !runRef.started) {
           finalizeActiveRun(conversation, turn);
           await runRef.baselineReady;
           applyTurnDiffFiles(conversation, turn, [], runRef.diffBaseline?.rootDir || "");
@@ -6129,7 +6461,8 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
   } catch (error) {
     if (conversation.runToken !== token) return;
     const message = t("sendFailed", { message: error?.message || String(error) });
-    if (activeRun?.conversationId === conversation.id && activeRun.turnId === turn.id) activeRun = null;
+    const currentRun = activeRuns.get(conversation.id);
+    if (currentRun && currentRun.turnId === turn.id) activeRuns.delete(conversation.id);
     turn.pending = false;
     turn.reply = `> ${message}`;
     turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
@@ -6164,13 +6497,16 @@ async function captureAndStoreQueuedBaseline(conversation) {
 async function sendSteer(conversation, text, attachments = [], skills = []) {
   const ready = await ensureChatStream();
   if (!ready) throw new Error(t("streamUnavailable"));
-  return API.request("/api/chat/steer", {
+  const response = await API.request("/api/chat/send", {
     method: "POST",
     timeout: 30000,
     body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
+      streamingBehavior: "steer",
       skills: [...(skills || [])]
     })
   });
+  syncConversationSession(conversation, response);
+  return response;
 }
 
 async function queueFollowUp(conversation, text, attachments = [], skills = []) {
@@ -6178,8 +6514,10 @@ async function queueFollowUp(conversation, text, attachments = [], skills = []) 
     id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     conversationId: conversation.id,
     text,
+    payloadText: withSkillCommands(text, skills),
     attachments,
     skills: [...(skills || [])],
+    kind: "followUp",
     diffBaseline: null
   };
   state.queue.push(item);
@@ -6191,17 +6529,20 @@ async function queueFollowUp(conversation, text, attachments = [], skills = []) 
   try {
     const ready = await ensureChatStream();
     if (!ready) throw new Error(t("streamUnavailable"));
-    item.diffBaseline = await captureAndStoreQueuedBaseline(conversation);
     const response = await API.request("/api/chat/send", {
       method: "POST",
       timeout: 30000,
-      body: buildChatPayload(conversation, withSkillCommands(text, item.skills), attachments, {
+      body: buildChatPayload(conversation, item.payloadText, attachments, {
         streamingBehavior: "followUp",
         skills: [...item.skills]
       })
     });
     syncConversationSession(conversation, response);
     item.turnAttached = true;
+    if (response?.disposition === "handled") {
+      state.queue = state.queue.filter((entry) => entry.id !== item.id);
+      renderQueue();
+    }
     showToast(t("queued"), "info", 1400);
   } catch (error) {
     state.queue = state.queue.filter((entry) => entry.id !== item.id);
@@ -6212,7 +6553,7 @@ async function queueFollowUp(conversation, text, attachments = [], skills = []) 
 
 async function stopConversation(conversation) {
   if (!conversation || !conversation.running) return;
-  const run = activeRun?.conversationId === conversation.id ? activeRun : null;
+  const run = activeRuns.get(conversation.id) || null;
   const last = conversation.turns[conversation.turns.length - 1];
   if (!state.backendOnline) {
     conversation.running = false;
@@ -6233,12 +6574,26 @@ async function stopConversation(conversation) {
   if (last?.pending) {
     last.pending = false;
     if (!last.reply) last.reply = t("interrupted");
-    if (run) last.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
+    if (run) last.duration = fmtDuration((performance.now() - (run.turnStartedAt || run.startedAt)) / 1000);
   }
   if (conversation.id === state.activeConvId) setRunningUI(false);
   renderMessages();
   renderSidebar();
   try {
+    try {
+      await API.request("/api/chat/queue/clear", {
+        method: "POST",
+        timeout: 8000,
+        body: {
+          sessionId: conversation.sessionId || "",
+          sessionPath: conversation.sessionPath || ""
+        }
+      });
+    } catch {
+      // Older bridges may not expose clear_queue; abort still stops the run.
+    }
+    state.queue = state.queue.filter((item) => item.conversationId !== conversation.id);
+    renderQueue();
     await API.request("/api/chat/abort", {
       method: "POST",
       timeout: 35000,
@@ -6247,7 +6602,6 @@ async function stopConversation(conversation) {
         sessionPath: conversation.sessionPath || ""
       }
     });
-    if (run && activeRun === run) activeRun = null;
     showToast(t("stopped"), "info", 1500);
   } catch (error) {
     conversation.cancelled = false;
@@ -6268,8 +6622,9 @@ function handleSend() {
   const text = input.value.trim();
   const attachments = state.attachments.slice();
   const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
+  const running = Boolean(conversation?.running || activeRuns.get(conversation?.id));
   if (!text && !attachments.length) {
-    if (conversation?.running) stopConversation(conversation);
+    if (running) stopConversation(conversation);
     return;
   }
   input.value = "";
@@ -6281,12 +6636,13 @@ function handleSend() {
   $("slashPopover").hidden = true;
   $("atPopover").hidden = true;
   const finalText = text || t("imageMessage");
-  if (conversation.running) {
+  if (running) {
     void queueFollowUp(conversation, finalText, attachments, skills);
   } else {
     const preBaseline = captureTurnDiffBaseline(conversation);
     dispatchTurn(conversation, finalText, attachments, skills, preBaseline);
   }
+  setRunningUI(running);
 }
 
 async function steerComposer() {
@@ -6295,7 +6651,8 @@ async function steerComposer() {
   const text = input.value.trim();
   const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
   if (!text) return;
-  if (!conversation.running) {
+  const running = Boolean(conversation?.running || activeRuns.get(conversation?.id));
+  if (!running) {
     handleSend();
     return;
   }
@@ -6319,13 +6676,29 @@ async function steerComposer() {
     showToast(t("steered"), "success", 1400);
     return;
   }
+  const item = {
+    id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    conversationId: conversation.id,
+    text,
+    payloadText: withSkillCommands(text, skills),
+    attachments,
+    skills: [...skills],
+    kind: "steer"
+  };
+  state.queue.push(item);
+  renderQueue();
+  rememberSteeredMessage(conversation, text);
   try {
-    const steerBaselinePromise = captureTurnDiffBaseline(conversation);
-    await sendSteer(conversation, text, attachments, skills);
-    const steerBaseline = await steerBaselinePromise;
-    conversation.queuedDiffBaseline = steerBaseline;
+    const response = await sendSteer(conversation, text, attachments, skills);
+    if (response?.disposition === "handled") {
+      state.queue = state.queue.filter((entry) => entry.id !== item.id);
+      renderQueue();
+    }
     showToast(t("steered"), "success", 1400);
   } catch (error) {
+    forgetSteeredMessage(conversation, text);
+    state.queue = state.queue.filter((entry) => entry.id !== item.id);
+    renderQueue();
     if (!input.value) {
       input.value = text;
       state.attachments = attachments;
@@ -6335,6 +6708,7 @@ async function steerComposer() {
     }
     showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
   }
+  setRunningUI(running);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -6828,7 +7202,8 @@ function bindEvents() {
   };
   $("btnSend").onclick = () => {
     const conversation = activeConv();
-    if (conversation?.running) stopConversation(conversation);
+    const hasDraft = Boolean(($("composerInput")?.value || "").trim()) || state.attachments.length > 0;
+    if ((conversation?.running || activeRuns.get(conversation?.id)) && !hasDraft) void stopConversation(conversation);
     else handleSend();
   };
   $("imageFileInput").onchange = (event) => {
@@ -6884,6 +7259,8 @@ function bindEvents() {
   composer.addEventListener("input", () => {
     composer.style.height = "auto";
     composer.style.height = `${Math.min(composer.scrollHeight, 180)}px`;
+    const conversation = activeConv();
+    setRunningUI(Boolean(conversation?.running || activeRuns.get(conversation?.id)));
     const token = currentToken(composer);
     if (token?.type === "/") {
       state.slashIndex = 0;
@@ -6945,7 +7322,7 @@ function bindEvents() {
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (event.ctrlKey) steerComposer();
+      if (event.ctrlKey || event.altKey) steerComposer();
       else handleSend();
     }
   });
