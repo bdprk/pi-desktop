@@ -13,7 +13,7 @@ const FALLBACK_CONTEXT_WINDOW = 200000;
 /* -------------------------------------------------------------------------- */
 
 const STRINGS = {
-  appTitle: ["Pi Desktop — Preview", "Pi Desktop — Preview"],
+  appTitle: ["Pi Desktop", "Pi Desktop"],
   newChat: ["新建对话", "New Chat"],
   pinned: ["置顶", "Pinned"],
   projects: ["项目", "Projects"],
@@ -4320,6 +4320,7 @@ function updateWindowButton() {
 
 async function windowAction(action) {
   let endpoint = action;
+  const previousMaximized = state.windowMaximized;
   if (action === "maximize") {
     state.windowMaximized = !state.windowMaximized;
     endpoint = state.windowMaximized ? "maximize" : "restore";
@@ -4329,6 +4330,8 @@ async function windowAction(action) {
     await API.request(`/api/window/${endpoint}`, { method: "POST", body: {}, timeout: 1800 });
     if (action === "close") showToast(t("windowCloseSent"), "success", 1400);
   } catch {
+    state.windowMaximized = previousMaximized;
+    updateWindowButton();
     showToast(t("windowPreview"), "info", 1400);
   }
 }
