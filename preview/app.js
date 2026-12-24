@@ -45,6 +45,9 @@ const STRINGS = {
   searchNavigate: ["↑↓ 选择 · Enter 打开 · Esc 关闭", "↑↓ navigate · Enter open · Esc close"],
   review: ["Review", "Review"],
   filesChanged: ["{count} files changed", "{count} files changed"],
+  moreLines: ["+{count} more lines", "+{count} more lines"],
+  showFewerLines: ["收起未变区域", "Show fewer lines"],
+  forTurn: ["For Turn", "For Turn"],
   copyReply: ["复制回答", "Copy reply"],
   quoteReply: ["引用回答", "Quote reply"],
   forkReply: ["Fork 回答", "Fork answer"],
@@ -843,20 +846,39 @@ function normalizeTools(input) {
   });
 }
 
+function extractInlineSkillBlocks(text) {
+  const source = String(text || "");
+  if (!source.includes("<skill ")) return { text: source, skills: [] };
+  const skills = [];
+  const cleaned = source.replace(/<skill\s+name="([^"]+)"[^>]*>[\s\S]*?<\/skill>\s*/g, (_, name) => {
+    if (name && !skills.includes(name)) skills.push(name);
+    return "";
+  }).trim();
+  if (!skills.length) return { text: source, skills: [] };
+  return { text: cleaned, skills };
+}
+
 function normalizeTurn(raw = {}, index = 0) {
-  const user = raw.user ?? raw.prompt ?? raw.input ?? "";
+  const rawUser = raw.user ?? raw.prompt ?? raw.input ?? "";
   const reply = raw.reply ?? raw.answer ?? raw.text ?? raw.output ?? contentText(raw.content) ?? "";
+  const turnFiles = normalizeFiles(raw.files || raw.filesChanged || raw.changedFiles);
+  const rawSkills = Array.isArray(raw.skills)
+    ? raw.skills
+    : Array.isArray(raw.selectedSkills) ? raw.selectedSkills : [];
+  const extracted = extractInlineSkillBlocks(rawUser);
   return {
     id: String(raw.id || `turn_${index + 1}`),
     entryId: raw.entryId || raw.entry_id || raw.userEntryId || raw.messageEntryId || "",
     assistantEntryId: raw.assistantEntryId || raw.assistant_entry_id || "",
-    anchor: raw.anchor || raw.title || `${t("task")} · ${String(user).slice(0, 32)}`,
+    anchor: raw.anchor && !String(raw.anchor).includes("<skill ") ? raw.anchor : (raw.title || `${t("task")} · ${String(extracted.text).slice(0, 32)}`),
     duration: raw.duration || (raw.durationMs ? fmtDuration(raw.durationMs / 1000) : ""),
-    user,
+    user: extracted.text,
+    skills: [...new Set([...rawSkills, ...extracted.skills].map((skill) => String(skill || "").trim()).filter(Boolean))],
     thinking: raw.thinking || raw.reasoning || "",
     tools: normalizeTools(raw.tools || raw.toolCalls),
     reply,
-    files: normalizeFiles(raw.files || raw.filesChanged || raw.changedFiles),
+    files: turnFiles,
+    turnFilesResolved: Boolean(raw.turnFilesResolved) || turnFiles.length > 0,
     images: Array.isArray(raw.images) ? raw.images : [],
     pending: Boolean(raw.pending)
   };
@@ -1182,7 +1204,10 @@ function ensureState() {
     conversation.running = Boolean(conversation.running);
     conversation.turns = conversation.turns.map((turn, index) => {
       const normalized = normalizeTurn(turn, index);
-      if (!normalized.files.length) normalized.files = demoFilesFor(conversation.id, normalized.id);
+      if (!normalized.files.length && !normalized.turnFilesResolved) {
+        normalized.files = demoFilesFor(conversation.id, normalized.id);
+      }
+      if (normalized.files.length) normalized.turnFilesResolved = true;
       return normalized;
     });
     if (!conversation.files.length) {
@@ -1274,7 +1299,7 @@ function activeConv() {
 
 function activeFiles() {
   const conversation = activeConv();
-  if (state.reviewFiles && state.reviewFiles.conversationId === conversation?.id) {
+  if (state.rightTab === "review" && state.reviewFiles && state.reviewFiles.conversationId === conversation?.id) {
     return state.reviewFiles.files;
   }
   return conversation ? collectConvFiles(conversation) : [];
@@ -1855,7 +1880,13 @@ function renderMarkdown(markdown) {
 }
 
 function renderUserContent(turn) {
-  let html = escapeHtml(turn.user || "").replace(/\n/g, "<br>");
+  const skills = Array.isArray(turn.skills)
+    ? turn.skills.map((skill) => String(skill || "").trim()).filter(Boolean)
+    : [];
+  let html = skills.length
+    ? `<div class="msg-skills">${skills.map((skill) => `<span class="msg-skill-chip">✦ ${escapeHtml(skill)}</span>`).join("")}</div>`
+    : "";
+  html += escapeHtml(turn.user || "").replace(/\n/g, "<br>");
   if (Array.isArray(turn.images) && turn.images.length) {
     html += `<div class="msg-images">${turn.images.map((image) => {
       const url = typeof image === "string" ? image : image.url || "";
@@ -1865,24 +1896,25 @@ function renderUserContent(turn) {
   return html;
 }
 
-function filesSummaryHtml(files) {
+function filesSummaryHtml(files, turnId = "") {
   if (!files.length) return "";
   const additions = files.reduce((sum, file) => sum + (Number(file.additions) || 0), 0);
   const deletions = files.reduce((sum, file) => sum + (Number(file.deletions) || 0), 0);
+  const turnAttr = turnId ? ` data-turn-id="${escapeAttr(turnId)}"` : "";
   return `
-    <div class="files-changed-card">
-      <div class="files-changed-head" role="button" tabindex="0">
+    <div class="files-changed-card"${turnAttr}>
+      <div class="files-changed-head" role="button" tabindex="0" data-action="toggle-files"${turnAttr}>
         <span class="files-changed-label">
           <span class="files-count">${t("filesChanged", { count: files.length })}</span>
           <span class="files-add">+${additions}</span>
           <span class="files-del">-${deletions}</span>
           <span class="files-chevron">›</span>
         </span>
-        <button class="review-link" type="button" data-tt-key="reviewChanges">${t("review")}</button>
+        <button class="review-link" type="button" data-action="review" data-turn-id="${escapeAttr(turnId)}" data-tt-key="reviewChanges">${t("review")}</button>
       </div>
       <div class="files-changed-list" hidden>
         ${files.map((file) => `
-          <button class="files-changed-row" type="button" data-file="${escapeAttr(file.path)}">
+          <button class="files-changed-row" type="button" data-action="review-file" data-file="${escapeAttr(file.path)}" data-turn-id="${escapeAttr(turnId)}">
             <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(file.path)}</span>
             <span class="file-stats"><span class="files-add">+${Number(file.additions) || 0}</span><span class="files-del">-${Number(file.deletions) || 0}</span></span>
           </button>`).join("")}
@@ -2161,7 +2193,7 @@ function renderMessages() {
             <div class="thinking-body" hidden>${escapeHtml(thinkingBodyText)}</div>
           </div>` : ""}
         <div class="msg-text">${reply}</div>
-        ${filesSummaryHtml(files)}
+        ${filesSummaryHtml(files, turn.id)}
         <div class="msg-actions" style="margin-top:4px">
           <button class="msg-act-btn" type="button" data-mact="copy" data-tt-key="copyReply">
             <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -2197,46 +2229,7 @@ function renderMessages() {
         setTimeout(() => { button.textContent = previous || t("copy"); }, 1200);
       };
     });
-    const card = section.querySelector(".files-changed-card");
-    const list = section.querySelector(".files-changed-list");
-    const head = section.querySelector(".files-changed-head");
-    if (card && list && head) {
-      const toggle = () => {
-        card.classList.toggle("open");
-        list.hidden = !card.classList.contains("open");
-      };
-      head.addEventListener("click", (event) => {
-        if (event.target.closest(".review-link")) return;
-        toggle();
-      });
-      head.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); }
-      });
-      head.querySelector(".review-link").onclick = (event) => {
-        event.stopPropagation();
-        openReview(conversation, files);
-      };
-      section.querySelectorAll(".files-changed-row").forEach((row) => {
-        row.onclick = () => {
-          const match = files.find((file) => (file.absPath || file.path) === row.dataset.file);
-          openReview(conversation, files, match?.path || row.dataset.file);
-        };
-        row.oncontextmenu = (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          openFileContextMenu(row.dataset.file, event.clientX, event.clientY, conversation, row.dataset.file);
-        };
-      });
-      card.oncontextmenu = (event) => {
-        const rowFile = event.target.closest(".files-changed-row")?.dataset.file;
-        const match = files.find((file) => (file.absPath || file.path) === rowFile);
-        const targetPath = rowFile ? (match?.absPath || match?.path || rowFile) : (files[0]?.absPath || files[0]?.path);
-        if (!targetPath) return;
-        event.preventDefault();
-        event.stopPropagation();
-        openFileContextMenu(targetPath, event.clientX, event.clientY, conversation, match?.absPath || files[0]?.absPath || "");
-      };
-    }
+    bindFilesChangedCard(section, turn, conversation);
     section.addEventListener("contextmenu", (event) => {
       if (event.target.closest(".files-changed-card, a[href^='http://'], a[href^='https://']")) return;
       const filePath = extractPathAtPoint(event.clientX, event.clientY, event.target);
@@ -2262,17 +2255,112 @@ function renderMessages() {
   refreshTooltips(inner);
 }
 
-function openReview(conversation, files, path) {
+function toggleFilesChangedCard(card) {
+  const list = card.querySelector(".files-changed-list");
+  card.classList.toggle("open");
+  const isOpen = card.classList.contains("open");
+  if (list) list.hidden = !isOpen;
+  card.querySelector(".files-changed-head")?.setAttribute("aria-expanded", String(isOpen));
+}
+
+function bindFilesChangedCard(section, turn, conversation) {
+  const card = section.querySelector(".files-changed-card");
+  if (!card || !turn) return;
+  const files = normalizeFiles(turn.files || []);
+  card.dataset.filesBound = "1";
+  card.dataset.turnId = turn.id;
+  const list = card.querySelector(".files-changed-list");
+  const head = card.querySelector(".files-changed-head");
+  const reviewBtn = card.querySelector('[data-action="review"], .review-link');
+  if (head && list) {
+    head.setAttribute("aria-expanded", String(!list.hidden && card.classList.contains("open")));
+    head.onclick = (event) => {
+      if (event.target.closest('[data-action="review"], .review-link')) return;
+      event.stopPropagation();
+      toggleFilesChangedCard(card);
+    };
+    head.onkeydown = (event) => {
+      if (event.target !== head) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggleFilesChangedCard(card);
+      }
+    };
+  }
+  if (reviewBtn) {
+    reviewBtn.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openReview(conversation, files, undefined, turn.id, turn.user);
+    };
+  }
+  section.querySelectorAll(".files-changed-row").forEach((row) => {
+    row.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const rel = row.dataset.file || "";
+      const match = files.find((file) => file.path === rel || file.absPath === rel);
+      openReview(conversation, files, match?.path || rel, turn.id, turn.user);
+    };
+    row.oncontextmenu = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const match = files.find((file) => file.path === row.dataset.file);
+      openFileContextMenu(
+        row.dataset.file,
+        event.clientX,
+        event.clientY,
+        conversation,
+        match?.absPath || absoluteFilePath(row.dataset.file, conversation)
+      );
+    };
+  });
+  card.oncontextmenu = (event) => {
+    const rowFile = event.target.closest(".files-changed-row")?.dataset.file;
+    const match = files.find((file) => file.path === rowFile);
+    const targetPath = match?.absPath || absoluteFilePath(rowFile || files[0]?.path, conversation, files[0]?.absPath ? "" : "");
+    if (!targetPath) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openFileContextMenu(targetPath, event.clientX, event.clientY, conversation, targetPath);
+  };
+}
+
+function turnSummaryText(turn) {
+  const raw = String(turn?.user || turn?.anchor || "").trim();
+  const withoutCommands = raw
+    .replace(/^\/skill:\S+[ \t]*/gm, "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const text = withoutCommands || raw.replace(/\s+/g, " ").trim() || t("task");
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+function openReview(conversation, files, path, turnId = null, turnUser = "") {
+  if (!conversation) return;
   const normalized = normalizeFiles(files || []);
-  const sourceTurn = (conversation.turns || []).find((turn) =>
-    Array.isArray(turn.files) && turn.files.length === (files || []).length
-      && turn.files.every((file, index) => (file.path || file) === (files || [])[index]?.path)
-  );
-  state.reviewFiles = { conversationId: conversation.id, turnId: sourceTurn?.id || null, files: normalized };
+  let sourceTurn = turnId
+    ? (conversation.turns || []).find((turn) => String(turn.id) === String(turnId))
+    : null;
+  if (!sourceTurn) {
+    sourceTurn = (conversation.turns || []).find((turn) =>
+      Array.isArray(turn.files) && turn.files.length > 0 && turn.files.length === (files || []).length
+        && turn.files.every((file, index) => (file.path || file) === (files || [])[index]?.path)
+    ) || null;
+  }
+  state.rightTab = "review";
+  state.reviewFiles = {
+    conversationId: conversation.id,
+    turnId: sourceTurn?.id || turnId || null,
+    user: sourceTurn?.user || turnUser || "",
+    files: normalized,
+    collapsed: {},
+    expandedGaps: {}
+  };
   state.activeFilePath = path || normalized[0]?.path || null;
-  $("app").classList.remove("right-collapsed");
+  $("app")?.classList.remove("right-collapsed");
   renderRightPanel();
-  if (state.activeFilePath) showToast(t("fileChanged", { path: state.activeFilePath }), "info", 1300);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2293,7 +2381,7 @@ function renderQueue() {
     row.className = "queue-item";
     row.innerHTML = `
       <span class="queue-badge">${t("queuedBadge", { number: displayIndex + 1 })}</span>
-      <span class="queue-text">${escapeHtml(item.text)}</span>
+      <span class="queue-text">${(item.skills || []).length ? `<span style="color:var(--accent)">${(item.skills || []).map((s) => `✦ ${escapeHtml(s)}`).join(" ")}</span> ` : ""}${escapeHtml(item.text)}</span>
       <span class="queue-actions">
         <button class="queue-btn steer" type="button" data-qact="steer" data-tt-key="queueSteer">${t("queueSteer")}</button>
         <button class="queue-btn" type="button" data-qact="edit" data-tt-key="queueEdit">${t("queueEdit")}</button>
@@ -2307,6 +2395,8 @@ function renderQueue() {
     row.querySelector('[data-qact="edit"]').onclick = () => {
       const [item] = state.queue.splice(index, 1);
       $("composerInput").value = item.text;
+      state.selectedSkills = Array.isArray(item.skills) ? [...item.skills] : [];
+      renderSkills();
       $("composerInput").focus();
       renderQueue();
     };
@@ -2353,18 +2443,20 @@ async function steerQueueItem(index, expectedId) {
         if (!last.reply) last.reply = t("interrupted");
       }
     }
-    dispatchTurn(conversation, item.text, item.attachments || []);
+    dispatchTurn(conversation, item.text, item.attachments || [], item.skills || []);
     renderAll();
     showToast(t("steered"), "success", 1400);
     return;
   }
   rememberSteeredMessage(conversation, item.text);
   try {
+    await captureAndStoreQueuedBaseline(conversation);
     const response = await API.request("/api/chat/steer", {
       method: "POST",
       timeout: 30000,
-      body: buildChatPayload(conversation, item.text, item.attachments || [], {
-        streamingBehavior: "steer"
+      body: buildChatPayload(conversation, withSkillCommands(item.text, item.skills || []), item.attachments || [], {
+        streamingBehavior: "steer",
+        skills: [...(item.skills || [])]
       })
     });
     syncConversationSession(conversation, response);
@@ -2582,7 +2674,50 @@ function renderRightPanel() {
   const body = $("rightBody");
   if (!body) return;
   const conversation = activeConv();
-  const files = activeFiles();
+  if (state.rightTab !== "review") state.rightTab = "files";
+  renderRightTabs(conversation);
+  $("app")?.classList.toggle("right-review-open", state.rightTab === "review");
+  if (state.rightTab === "review") {
+    renderReviewPanel(body, conversation);
+    return;
+  }
+  renderWorkspaceFilesPanel(body, conversation);
+}
+
+function renderRightTabs(conversation) {
+  const tabs = document.querySelector(".sidebar-right .right-tabs");
+  if (!tabs) return;
+  const hasReview = Boolean(
+    state.reviewFiles
+    && state.reviewFiles.conversationId === conversation?.id
+    && state.reviewFiles.files?.length
+  );
+  if (state.rightTab === "review" && !hasReview) state.rightTab = "files";
+  const activeTab = state.rightTab;
+  const filesBtn = tabs.querySelector('[data-rtab="files"]');
+  const reviewBtn = tabs.querySelector('[data-rtab="review"]');
+  if (filesBtn && reviewBtn && tabs.dataset.bound === "1") {
+    filesBtn.classList.toggle("active", activeTab === "files");
+    reviewBtn.classList.toggle("active", activeTab === "review");
+    reviewBtn.hidden = !hasReview;
+    return;
+  }
+  tabs.innerHTML = `
+    <button class="tab-btn right-tab-btn${activeTab === "files" ? " active" : ""}" type="button" data-rtab="files">${t("filesDiff")}</button>
+    <button class="tab-btn right-tab-btn${activeTab === "review" ? " active" : ""}" type="button" data-rtab="review"${hasReview ? "" : " hidden"}>${t("review")}</button>`;
+  tabs.dataset.bound = "1";
+  tabs.querySelector('[data-rtab="files"]')?.addEventListener("click", () => {
+    state.rightTab = "files";
+    renderRightPanel();
+  });
+  tabs.querySelector('[data-rtab="review"]')?.addEventListener("click", () => {
+    state.rightTab = "review";
+    renderRightPanel();
+  });
+}
+
+function renderWorkspaceFilesPanel(body, conversation) {
+  const files = collectConvFiles(conversation || {});
   const activeFile = files.find((file) => file.path === state.activeFilePath) || files[0];
   body.innerHTML = `<div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">${t("changedFiles")}</div>`;
   if (!files.length) {
@@ -2621,6 +2756,188 @@ function renderRightPanel() {
     }).join("\n");
   }
   body.appendChild(diffEl);
+}
+
+function parseUnifiedDiff(diff) {
+  const lines = String(diff || "").replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const rows = [];
+  let oldNo = 1;
+  let newNo = 1;
+  let sawHunk = false;
+  for (const rawLine of lines) {
+    if (!rawLine && lines.length === 1) continue;
+    const hunk = rawLine.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s*@@(.*)$/);
+    if (hunk) {
+      sawHunk = true;
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[2]);
+      rows.push({ type: "hunk", text: rawLine, oldNo: null, newNo: null });
+      continue;
+    }
+    if (!sawHunk) {
+      rows.push({ type: "meta", text: rawLine, oldNo: null, newNo: null });
+      continue;
+    }
+    if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
+      rows.push({ type: "add", text: rawLine, oldNo: null, newNo: newNo++ });
+    } else if (rawLine.startsWith("-") && !rawLine.startsWith("---")) {
+      rows.push({ type: "del", text: rawLine, oldNo: oldNo++, newNo: null });
+    } else if (rawLine.startsWith(" ")) {
+      rows.push({ type: "ctx", text: rawLine, oldNo: oldNo++, newNo: newNo++ });
+    } else if (rawLine === "") {
+      rows.push({ type: "ctx", text: "", oldNo: oldNo++, newNo: newNo++ });
+    } else if (rawLine.startsWith("\\")) {
+      rows.push({ type: "meta", text: rawLine, oldNo: null, newNo: null });
+    } else {
+      rows.push({ type: "meta", text: rawLine, oldNo: null, newNo: null });
+    }
+  }
+  return compactDiffRows(rows);
+}
+
+function compactDiffRows(rows) {
+  if (!rows.length) return [];
+  const firstChange = rows.findIndex((row) => row.type === "add" || row.type === "del");
+  if (firstChange === -1) {
+    return rows.slice(0, 1).concat(rows.length > 1 ? [{ type: "more", count: rows.length - 1, rows: rows.slice(1) }] : []);
+  }
+  const out = [];
+  let pendingCtx = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.type === "ctx" || row.type === "meta") {
+      pendingCtx.push(row);
+      continue;
+    }
+    const keepHead = i === firstChange ? Math.min(pendingCtx.length, 4) : Math.min(pendingCtx.length, 3);
+    const hidden = pendingCtx.slice(0, Math.max(0, pendingCtx.length - keepHead));
+    const kept = pendingCtx.slice(pendingCtx.length - keepHead);
+    if (hidden.length) out.push({ type: "more", count: hidden.length, rows: hidden });
+    out.push(...kept, row);
+    pendingCtx = [];
+  }
+  if (pendingCtx.length) {
+    const keepTail = Math.min(pendingCtx.length, 3);
+    const hidden = pendingCtx.slice(0, pendingCtx.length - keepTail);
+    if (hidden.length) out.push({ type: "more", count: hidden.length, rows: hidden });
+    out.push(...pendingCtx.slice(pendingCtx.length - keepTail));
+  }
+  return out;
+}
+
+function renderDiffRowHtml(row) {
+  if (row.type === "hunk") {
+    return `<div class="review-diff-row hunk"><span class="review-line-no"></span><span class="review-line-code">${escapeHtml(row.text || "")}</span></div>`;
+  }
+  const cls = row.type === "add" ? "add" : row.type === "del" ? "del" : row.type === "meta" ? "meta" : "";
+  const lineNo = row.newNo ?? row.oldNo;
+  return `<div class="review-diff-row ${cls}"><span class="review-line-no">${lineNo != null ? lineNo : ""}</span><span class="review-line-code">${escapeHtml(row.text || " ") || " "}</span></div>`;
+}
+
+function renderReviewDiffHtml(diff, fileKey, expandedGaps) {
+  const rows = parseUnifiedDiff(diff);
+  if (!rows.length) return `<div class="review-diff"><div style="padding:10px 12px;color:var(--muted-dim);font-family:var(--sans,sans-serif)">${t("noDiff")}</div></div>`;
+  let html = '<div class="review-diff">';
+  rows.forEach((row, index) => {
+    if (row.type === "more") {
+      const gapKey = `${fileKey}:${index}`;
+      if (expandedGaps && expandedGaps[gapKey]) {
+        html += row.rows.map(renderDiffRowHtml).join("");
+        html += `<button class="review-more-lines" type="button" data-gap-key="${escapeAttr(gapKey)}">${t("showFewerLines")}</button>`;
+      } else {
+        html += `<button class="review-more-lines" type="button" data-gap-key="${escapeAttr(gapKey)}">${t("moreLines", { count: row.count })}</button>`;
+      }
+      return;
+    }
+    html += renderDiffRowHtml(row);
+  });
+  html += "</div>";
+  return html;
+}
+
+function renderReviewPanel(body, conversation) {
+  const review = state.reviewFiles;
+  if (!review || review.conversationId !== conversation?.id || !review.files?.length) {
+    state.rightTab = "files";
+    body.innerHTML = `<div class="right-empty">${t("noFiles")}</div>`;
+    return;
+  }
+  const liveTurn = review.turnId
+    ? (conversation.turns || []).find((turn) => String(turn.id) === String(review.turnId))
+    : null;
+  const files = liveTurn && Array.isArray(liveTurn.files) && liveTurn.files.length
+    ? normalizeFiles(liveTurn.files)
+    : normalizeFiles(review.files);
+  review.files = files;
+  review.collapsed = review.collapsed || {};
+  review.expandedGaps = review.expandedGaps || {};
+  const labelText = turnSummaryText(liveTurn || { user: review.user });
+
+  body.innerHTML = `
+    <div class="review-panel">
+      <div class="review-turn-label">
+        <span class="review-turn-badge" title="${escapeAttr(labelText)}"><span class="review-turn-prefix">${t("forTurn")}</span><span class="review-turn-text">${escapeHtml(labelText)}</span></span>
+      </div>
+      ${files.map((file, index) => {
+        const normalizedPath = String(file.path || "").replace(/\\/g, "/");
+        const parts = normalizedPath.split("/").filter(Boolean);
+        const baseName = parts.pop() || normalizedPath;
+        const dirName = parts.join("/");
+        const key = file.path || `file_${index}`;
+        const isOpen = review.collapsed[key] !== true;
+        const stats = file.diff ? parseDiffStats(file.diff) : null;
+        const additions = Number.isFinite(Number(file.additions)) && (file.additions > 0 || !stats?.additions) ? Number(file.additions) : (stats?.additions ?? 0);
+        const deletions = Number.isFinite(Number(file.deletions)) && (file.deletions > 0 || !stats?.deletions) ? Number(file.deletions) : (stats?.deletions ?? 0);
+        return `
+          <div class="review-file-group${isOpen ? " open" : ""}" data-file-key="${escapeAttr(key)}">
+            <button class="review-file-head" type="button" data-review-file="${escapeAttr(key)}" aria-expanded="${isOpen}" title="${escapeAttr(file.path)}">
+              <span class="review-file-titles">
+                <span class="review-file-name">${escapeHtml(baseName)}</span>
+                ${dirName ? `<span class="review-file-dir">${escapeHtml(dirName)}</span>` : ""}
+              </span>
+              <span class="review-file-meta">
+                <span class="files-add">+${additions}</span>
+                <span class="files-del">-${deletions}</span>
+                <span class="review-file-chevron">›</span>
+              </span>
+            </button>
+            <div class="review-file-body"${isOpen ? "" : " hidden"}>
+              ${renderReviewDiffHtml(file.diff, key, review.expandedGaps)}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>`;
+
+  body.querySelectorAll("[data-review-file]").forEach((headBtn) => {
+    headBtn.onclick = (event) => {
+      event.stopPropagation();
+      const key = headBtn.dataset.reviewFile;
+      review.collapsed[key] = review.collapsed[key] !== true;
+      const group = headBtn.closest(".review-file-group");
+      const fileBody = group?.querySelector(".review-file-body");
+      const open = !review.collapsed[key];
+      group?.classList.toggle("open", open);
+      headBtn.setAttribute("aria-expanded", String(open));
+      if (fileBody) fileBody.hidden = !open;
+    };
+  });
+  const bindGapButtons = (fileBody, file) => {
+    fileBody.querySelectorAll("[data-gap-key]").forEach((gapBtn) => {
+      gapBtn.onclick = (event) => {
+        event.stopPropagation();
+        const gapKey = gapBtn.dataset.gapKey;
+        review.expandedGaps[gapKey] = !review.expandedGaps[gapKey];
+        fileBody.innerHTML = renderReviewDiffHtml(file.diff, file.path, review.expandedGaps);
+        bindGapButtons(fileBody, file);
+      };
+    });
+  };
+  body.querySelectorAll(".review-file-group").forEach((group) => {
+    const fileBody = group.querySelector(".review-file-body");
+    const key = group.dataset.fileKey || "";
+    const file = files.find((item) => (item.path || "") === key) || files[0];
+    if (fileBody && file) bindGapButtons(fileBody, file);
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -3609,6 +3926,7 @@ function selectConversation(id) {
   state.activeConvId = id;
   conversation.unread = false;
   state.reviewFiles = null;
+  state.rightTab = "files";
   const files = collectConvFiles(conversation);
   if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
   renderAll();
@@ -3646,6 +3964,7 @@ function newChat(projectId = null) {
   state.conversations.unshift(conversation);
   state.activeConvId = conversation.id;
   state.reviewFiles = null;
+  state.rightTab = "files";
   state.activeFilePath = null;
   renderAll();
   $("composerInput").focus();
@@ -4174,6 +4493,61 @@ function attachmentImages(attachments = []) {
   }).filter((image) => image.data);
 }
 
+function canonicalSkillCommandName(skillId) {
+  const clean = String(skillId || "").trim();
+  if (!clean) return "";
+  const lower = clean.toLowerCase();
+  if (lower.startsWith("/skill:")) return clean.slice(7);
+  if (lower.startsWith("skill:")) return clean.slice(6);
+  if (clean.startsWith("/")) return clean.slice(1);
+  const matched = (state.allSkills || []).find((skill) =>
+    skill.id === clean
+    || skill.name === clean
+    || skill.path === clean
+    || skill.dir === clean
+  );
+  const name = String(matched?.name || matched?.id || clean).trim();
+  return name;
+}
+
+function withSkillCommands(text, skills = []) {
+  const entries = [];
+  for (const skill of skills || []) {
+    const name = canonicalSkillCommandName(skill);
+    if (!name || entries.some((item) => item.name === name)) continue;
+    const meta = (state.allSkills || []).find((item) => item.id === skill || item.name === name || item.id === name) || {};
+    const rawPath = String(meta.path || "").trim();
+    const rawDir = String(meta.dir || "").trim();
+    const filePath = /\.md$/i.test(rawPath)
+      ? rawPath
+      : rawDir
+        ? `${rawDir.replace(/[\\/]+$/, "")}/SKILL.md`
+        : (rawPath ? `${rawPath.replace(/[\\/]+$/, "")}/SKILL.md` : "");
+    entries.push({ name, filePath });
+  }
+  const body = String(text ?? "");
+  if (!entries.length) return body;
+  // Pi's _expandSkillCommand splits on ASCII space (text.indexOf(" ")), not
+  // newline. Ending each /skill:<name> line with a space ensures pi extracts
+  // only "<name>" and natively expands it into a <skill> instruction block.
+  const lines = [];
+  entries.forEach((entry) => {
+    lines.push(`/skill:${entry.name} `);
+  });
+  if (entries.length > 1) {
+    const extra = entries.slice(1);
+    const isEn = state.language === "en";
+    lines.push(isEn
+      ? "Also load and strictly follow each additional skill above (pi expands the first /skill command natively): use the read tool on the skill's SKILL.md before fulfilling the request, and resolve relative references against its skill directory:"
+      : "请同时使用 read 工具读取并严格遵循上述其余 skill 的 SKILL.md 指令（pi 原生直接展开首个 /skill 命令，其余 skill 按以下路径加载），将相对引用解析到对应 skill 目录后再完成用户请求：");
+    for (const item of extra) {
+      lines.push(`- /skill:${item.name}${item.filePath ? ` -> ${item.filePath}` : ""}`);
+    }
+  }
+  if (body) lines.push(body);
+  return lines.join("\n");
+}
+
 function buildChatPayload(conversation, text, attachments = [], extra = {}) {
   const project = projectForConversation(conversation);
   const model = state.models[state.modelIndex] || state.models[0] || {};
@@ -4406,48 +4780,15 @@ function findOrCreateTool(turn, event) {
   return tool;
 }
 
-function applyToolFiles(turn, event) {
-  if (!turn || !event) return;
-  const result = event.result || {};
-  const details = result.details || event.details || {};
-  const args = event.args || event.arguments || {};
-  const path = details.path
-    || details.file
-    || details.filePath
-    || details.file_path
-    || args.path
-    || args.file
-    || args.filePath
-    || args.file_path;
-  if (path) {
-    const diff = details.diff || details.patch || result.diff || result.patch || "";
-    const content = typeof args.content === "string" ? args.content : "";
-    const additions = diff
-      ? parseDiffStats(diff).additions
-      : content ? content.split(/\r?\n/).length : 0;
-    const deletions = diff ? parseDiffStats(diff).deletions : 0;
-    const normalized = normalizeFile({
-      path: String(path),
-      diff,
-      additions,
-      deletions,
-      status: "modified"
-    });
-    const index = turn.files.findIndex((file) => file.path === normalized.path);
-    if (index >= 0) turn.files[index] = normalized;
-    else turn.files.push(normalized);
-  }
-  const explicitFiles = details.files || result.files || event.files;
-  if (explicitFiles) mergeTurnFiles(turn, normalizeFiles(explicitFiles));
-}
-
 function mergeTurnFiles(turn, files) {
   if (!turn || !files?.length) return;
+  if (!Array.isArray(turn.files)) turn.files = [];
   for (const file of files) {
     const index = turn.files.findIndex((item) => item.path === file.path);
     if (index >= 0) turn.files[index] = file;
     else turn.files.push(file);
   }
+  if (turn.files.length) turn.turnFilesResolved = true;
 }
 
 function handleEntryAppended(event) {
@@ -4562,10 +4903,15 @@ function refreshRightPanelForConversation(conversation) {
   if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
   if (state.reviewFiles?.conversationId === conversation.id) {
     const reviewedTurn = (conversation.turns || []).find((turn) => turn.id === state.reviewFiles.turnId);
-    if (reviewedTurn) state.reviewFiles.files = normalizeFiles(reviewedTurn.files);
+    if (reviewedTurn && reviewedTurn.files?.length) state.reviewFiles.files = normalizeFiles(reviewedTurn.files);
     else state.reviewFiles = null;
   }
   renderRightPanel();
+}
+
+function isFileMutatingTool(event) {
+  const name = String(event?.toolName || event?.name || "").toLowerCase();
+  return name === "edit" || name === "write" || name === "apply_patch" || name === "multiedit" || name === "str_replace_editor";
 }
 
 function handleToolEnd(event) {
@@ -4576,9 +4922,8 @@ function handleToolEnd(event) {
   tool.ok = !event.isError;
   tool.time = event.durationMs != null ? fmtShortDuration(Number(event.durationMs) || 0) : tool.time;
   if (event.result !== undefined) tool.output = stringifyToolValue(event.result);
-  applyToolFiles(target.turn, event);
   scheduleStreamRender(target.conversation);
-  refreshRightPanelForConversation(target.conversation);
+  if (!event.isError && isFileMutatingTool(event)) target.turn.hadMutatingTool = true;
 }
 
 function handleQueueUpdate(event) {
@@ -4702,59 +5047,171 @@ function handleWorkspaceDiff(event) {
   if (event.cwd) conversation.cwd = String(event.cwd);
   const files = normalizeFiles(rawFiles);
   for (const file of files) file.absPath = absoluteFilePath(file.path, conversation, rootDir);
-  conversation.files = files;
   conversation.diffRevision = Date.now();
   conversation.lastWorkspaceFiles = rawFiles;
   conversation.lastWorkspaceRoot = rootDir;
-  if (conversation.awaitingWorkspaceTurn) {
-    const pendingTurn = conversation.awaitingWorkspaceTurn;
-    conversation.awaitingWorkspaceTurn = null;
-    applySettledTurnFiles(conversation, pendingTurn, rawFiles, rootDir);
-    return;
+  // Only refresh workspace-level files here; turn.files is computed from
+  // baseline-vs-after snapshots so unchanged workspace diffs never leak into a turn.
+  if (!activeRun || activeRun.conversationId !== conversation.id) {
+    conversation.files = files;
   }
-  const byPath = new Map(files.map((file) => [file.path, file]));
-  for (const turn of conversation.turns || []) {
-    if (!Array.isArray(turn.files)) continue;
-    turn.files = turn.files.map((file) => byPath.get(file.path) || file);
-  }
-  if (conversation.id === state.activeConvId) {
-    if (state.reviewFiles?.conversationId === conversation.id && state.reviewFiles.turnId) {
-      const reviewedTurn = (conversation.turns || []).find((turn) => turn.id === state.reviewFiles.turnId);
-      if (reviewedTurn?.files?.length) {
-        state.reviewFiles.files = normalizeFiles(reviewedTurn.files);
-        renderRightPanel();
-      } else {
-        state.reviewFiles = null;
-        renderRightPanel();
-      }
-    } else {
-      if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
-      renderRightPanel();
-    }
+  if (conversation.id === state.activeConvId && state.rightTab !== "review") {
+    if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+    renderRightPanel();
   }
 }
 
-function applySettledTurnFiles(conversation, turn, rawFiles, rootDir = "") {
-  if (!turn || !Array.isArray(rawFiles)) return false;
-  const files = normalizeFiles(rawFiles);
-  for (const file of files) {
-    file.absPath = absoluteFilePath(file.path, conversation, rootDir || conversation.repoRoot || "");
+function normalizeDiffPathKey(path) {
+  let key = String(path || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  while (key.startsWith("./")) key = key.slice(2);
+  if (/^[a-z]:\//i.test(key)) key = key.toLowerCase();
+  return key;
+}
+
+function fileDiffSignature(file, rootDir = "") {
+  const normalized = normalizeFile(file);
+  if (!normalized) return "";
+  const stats = parseDiffStats(normalized.diff);
+  const additions = normalized.diff ? stats.additions : (Number(normalized.additions) || 0);
+  const deletions = normalized.diff ? stats.deletions : (Number(normalized.deletions) || 0);
+  return `${Number(additions) || 0}\u0001${Number(deletions) || 0}\u0001${String(normalized.diff || "").replace(/\r\n/g, "\n")}`;
+}
+
+function snapshotDiffMap(rawFiles, rootDir = "") {
+  const map = new Map();
+  if (!Array.isArray(rawFiles)) return map;
+  for (const raw of rawFiles) {
+    const normalized = normalizeFile(raw);
+    if (!normalized || !normalized.path) continue;
+    const key = normalizeDiffPathKey(normalized.path);
+    if (!key) continue;
+    const item = {
+      ...normalized,
+      additions: normalized.diff ? parseDiffStats(normalized.diff).additions : (Number(normalized.additions) || 0),
+      deletions: normalized.diff ? parseDiffStats(normalized.diff).deletions : (Number(normalized.deletions) || 0),
+      absPath: normalized.absPath || absoluteFilePath(normalized.path, activeConv(), rootDir),
+      signature: fileDiffSignature(normalized, rootDir)
+    };
+    map.set(key, item);
   }
-  turn.files = files;
+  return map;
+}
+
+async function resolveWorkspaceCwd(conversation) {
+  const fromConv = String(conversation?.cwd || projectForConversation(conversation)?.path || conversation?.projectPath || "").trim();
+  if (fromConv) return fromConv;
+  if (!state.backendOnline) return "";
+  try {
+    const status = await API.request("/api/chat/status", { timeout: 4000 });
+    return String(status?.cwd || status?.data?.cwd || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function requestWorkspaceDiffSnapshot(cwd) {
+  if (!state.backendOnline || !cwd) return null;
+  try {
+    const response = await API.request(`/api/workspace/diff?cwd=${encodeURIComponent(cwd)}`, {
+      method: "GET",
+      timeout: 15000
+    });
+    if (response && typeof response === "object" && response.error && !response.repoRoot) return null;
+    const extracted = extractDiffFilesPayload(response);
+    if (!extracted) return null;
+    const rootDir = extracted.repoRoot || cwd;
+    return { cwd, rootDir, map: snapshotDiffMap(extracted.files, rootDir) };
+  } catch {
+    return null;
+  }
+}
+
+function computeTurnDiffFiles(conversation, turn, before, after) {
+  if (!before || !after) return null;
+  if (before.unavailable || after.unavailable) return null;
+  if (before.cwd && after.cwd && !sameLocalPath(before.cwd, after.cwd)) return null;
+  const changed = [];
+  for (const [key, afterFile] of after.map.entries()) {
+    const beforeFile = before.map.get(key);
+    if (!beforeFile || beforeFile.signature !== afterFile.signature) {
+      changed.push(afterFile);
+    }
+  }
+  const rootDir = after.rootDir || conversation?.repoRoot || "";
+  for (const file of changed) {
+    file.absPath = absoluteFilePath(file.path, conversation, rootDir);
+  }
+  return changed;
+}
+
+async function captureTurnDiffBaseline(conversation) {
+  if (!state.backendOnline || !conversation) return null;
+  const cwd = await resolveWorkspaceCwd(conversation);
+  if (!cwd) return null;
+  const snapshot = await requestWorkspaceDiffSnapshot(cwd);
+  return snapshot || { cwd, rootDir: "", map: new Map(), unavailable: true };
+}
+
+function refreshReviewForTurn(conversation, turn) {
+  if (state.reviewFiles?.conversationId !== conversation.id || state.reviewFiles.turnId !== turn.id) return;
+  state.reviewFiles.files = normalizeFiles(turn.files || []);
+  if (!state.reviewFiles.files.length) {
+    state.reviewFiles = null;
+    if (state.rightTab === "review") state.rightTab = "files";
+  }
+}
+
+async function fetchTurnWorkspaceDiff(conversation, turn, baseline = turn?.diffBaseline || null) {
+  if (!conversation || !turn) return;
+  if (turn.turnFilesResolved) return;
+  const seq = (turn.diffRequestSeq || 0) + 1;
+  turn.diffRequestSeq = seq;
+  turn.diffSettledPending = true;
+  turn.diffBaseline = baseline || null;
+  turn.files = [];
+  if (!state.backendOnline) {
+    turn.diffSettledPending = false;
+    turn.turnFilesResolved = true;
+    if (conversation.id === state.activeConvId) renderMessages();
+    return;
+  }
+  const cwd = baseline?.cwd || await resolveWorkspaceCwd(conversation);
+  let after = cwd ? await requestWorkspaceDiffSnapshot(cwd) : null;
+  if (turn.diffRequestSeq !== seq) return;
+
+  if (!after) {
+    // Short retry for git lock contention right after agent_settled.
+    await delay(350);
+    if (turn.diffRequestSeq !== seq) return;
+    after = cwd ? await requestWorkspaceDiffSnapshot(cwd) : null;
+  }
+  if (turn.diffRequestSeq !== seq) return;
+
+  const diffFiles = computeTurnDiffFiles(conversation, turn, baseline, after) || [];
+  turn.diffSettledPending = false;
+  turn.diffAppliedAt = Date.now();
+  applyTurnDiffFiles(conversation, turn, diffFiles, after?.rootDir || baseline?.rootDir || cwd);
+}
+
+function applyTurnDiffFiles(conversation, turn, files, rootDir = "") {
+  const normalized = normalizeFiles(files || []);
+  turn.files = normalized;
+  turn.turnFilesResolved = true;
   turn.diffAppliedAt = Date.now();
   if (rootDir) conversation.repoRoot = rootDir;
-  if (state.reviewFiles?.conversationId === conversation.id && state.reviewFiles.turnId === turn.id) {
-    state.reviewFiles.files = normalizeFiles(files);
+  const merged = new Map();
+  for (const item of [...(conversation.files || []), ...collectConvFiles(conversation), ...normalized]) {
+    merged.set(item.path, item);
   }
+  conversation.files = Array.from(merged.values());
+  refreshReviewForTurn(conversation, turn);
   if (conversation.id === state.activeConvId) {
-    if (state.reviewFiles?.conversationId === conversation.id) {
-      renderRightPanel();
-    } else {
-      refreshRightPanelForConversation(conversation);
-    }
     renderMessages();
+    if (state.rightTab !== "review") refreshRightPanelForConversation(conversation);
+    else renderRightPanel();
+    renderSidebar();
   }
-  return files.length > 0;
+  return normalized.length > 0;
 }
 
 function extractDiffFilesPayload(payload) {
@@ -4762,68 +5219,16 @@ function extractDiffFilesPayload(payload) {
   if (!payload || typeof payload !== "object") return null;
   const nested = payload.data && typeof payload.data === "object" ? payload.data : null;
   const diff = payload.diff && typeof payload.diff === "object" ? payload.diff : null;
-  const files = payload.files
+  const files = (Array.isArray(payload.files) ? payload.files : null)
     || (Array.isArray(payload.changedFiles) ? payload.changedFiles : null)
-    || nested?.files
-    || diff?.files
+    || (nested && Array.isArray(nested.files) ? nested.files : null)
+    || (diff && Array.isArray(diff.files) ? diff.files : null)
     || null;
   if (!Array.isArray(files)) return null;
   return {
     files,
     repoRoot: String(payload.repoRoot || nested?.repoRoot || diff?.repoRoot || "")
   };
-}
-
-async function fetchTurnWorkspaceDiff(conversation, turn) {
-  if (!conversation || !turn || !state.backendOnline) return;
-  const cwd = String(conversation.cwd || projectForConversation(conversation)?.path || "").trim();
-  const seq = (turn.diffRequestSeq || 0) + 1;
-  turn.diffRequestSeq = seq;
-  if (cwd) {
-    try {
-      const response = await API.request(`/api/workspace/diff?cwd=${encodeURIComponent(cwd)}`, {
-        method: "GET",
-        timeout: 15000
-      });
-      if (turn.diffRequestSeq !== seq) return;
-      const extracted = extractDiffFilesPayload(response);
-      if (extracted) {
-        applySettledTurnFiles(conversation, turn, extracted.files, extracted.repoRoot || cwd);
-        conversation.files = collectConvFiles(conversation);
-        return;
-      }
-    } catch {
-      // Older Go builds do not expose GET /api/workspace/diff; use fallbacks below.
-    }
-  }
-  if (turn.diffRequestSeq !== seq) return;
-  const sid = conversation.sessionId || conversation.id;
-  if (sid && state.backendOnline) {
-    try {
-      const detail = await API.request(`/api/sessions/detail?id=${encodeURIComponent(sid)}`, { timeout: 8000 });
-      if (turn.diffRequestSeq !== seq) return;
-      const extracted = extractDiffFilesPayload(detail);
-      if (extracted) {
-        applySettledTurnFiles(conversation, turn, extracted.files, extracted.repoRoot || detail?.cwd || cwd);
-        conversation.files = collectConvFiles(conversation);
-        return;
-      }
-    } catch {
-      // Keep tool-derived files or the SSE workspace_diff payload when detail fails.
-    }
-  }
-  if (Array.isArray(conversation.lastWorkspaceFiles)) {
-    applySettledTurnFiles(conversation, turn, conversation.lastWorkspaceFiles, conversation.lastWorkspaceRoot || conversation.repoRoot || cwd);
-  } else {
-    conversation.awaitingWorkspaceTurn = turn;
-    setTimeout(() => {
-      if (conversation.awaitingWorkspaceTurn !== turn) return;
-      conversation.awaitingWorkspaceTurn = null;
-      if (Array.isArray(conversation.lastWorkspaceFiles)) {
-        applySettledTurnFiles(conversation, turn, conversation.lastWorkspaceFiles, conversation.lastWorkspaceRoot || conversation.repoRoot || cwd);
-      }
-    }, 2500);
-  }
 }
 
 function applyConversationTitle(conversation, title) {
@@ -4985,19 +5390,35 @@ function handleChatEvent(event) {
     case "agent_settled":
       let settledTurn = null;
       let conversation = null;
+      const runBaseline = activeRun?.diffBaseline || null;
+      const runBaselineReady = activeRun?.baselineReady || null;
       if (activeRun) {
         const target = activeRunTarget();
         if (target) {
           conversation = target.conversation;
           settledTurn = target.turn;
           finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
+          if (!event.aborted && state.backendOnline) {
+            settledTurn.diffSettledPending = true;
+            void (async () => {
+              if (runBaselineReady) await runBaselineReady;
+              settledTurn.diffSettledPending = false;
+              if (!settledTurn.turnFilesResolved) {
+                const baseline = runBaseline || (await runBaselineReady) || conversation.diffBaseline || null;
+                await fetchTurnWorkspaceDiff(conversation, settledTurn, baseline);
+              }
+            })();
+          } else {
+            settledTurn.turnFilesResolved = true;
+          }
         }
       }
       if (state.backendOnline) {
         conversation = conversation || resolveEventConversation(event) || activeConv();
         settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
-        if (conversation && settledTurn) {
-          void fetchTurnWorkspaceDiff(conversation, settledTurn);
+        if (conversation && settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
+          if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
+          else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
         }
         if (conversation && settledTurn === conversation.turns[0] && !conversation.titleSummarized && !conversation.titleChangedManually) {
           void requestSessionSummary(conversation);
@@ -5183,7 +5604,11 @@ function handleExtensionUIRequest(rawEvent) {
   });
 }
 
-function dispatchTurn(conversation, text, attachments = []) {
+function turnIsSettling(conversation, turn) {
+  return Boolean(turn?.diffSettledPending);
+}
+
+function dispatchTurn(conversation, text, attachments = [], skills = [], preBaseline = undefined) {
   const startedAt = performance.now();
   const turnId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const turn = {
@@ -5193,18 +5618,20 @@ function dispatchTurn(conversation, text, attachments = []) {
     anchor: t("taskAnchor", { title: String(text || t("imageMessage")).slice(0, 36) }),
     duration: t("running"),
     user: text,
+    skills: [...new Set((skills || []).map((skill) => String(skill || "").trim()).filter(Boolean))],
     thinking: "",
     tools: [],
     reply: "",
     files: [],
+    turnFilesResolved: !state.backendOnline,
     images: attachments.map((attachment) => ({ url: attachment.url, name: attachment.name })),
     pending: true
   };
+  turn.runToken = (conversation.runToken || 0) + 1;
   conversation.turns.push(turn);
   conversation.running = true;
   conversation.cancelled = false;
-  conversation.runToken = (conversation.runToken || 0) + 1;
-  const token = conversation.runToken;
+  const token = turn.runToken;
   if (conversation.id === state.activeConvId) {
     setRunningUI(true);
     renderMessages();
@@ -5212,18 +5639,17 @@ function dispatchTurn(conversation, text, attachments = []) {
   }
   renderSidebar();
   renderTopbar();
-  void requestChatReply(conversation, turn, text, attachments, token, startedAt);
+  void requestChatReply(conversation, turn, text, attachments, token, startedAt, preBaseline);
 }
 
-function applyLocalReply(conversation, turn, text, startedAt) {
-  turn.thinking = `Skills: ${state.selectedSkills.join(", ") || "—"} · ${t("authModeTitle")}: ${authModeLabels()[state.authModeIndex] || ""}`;
+function applyLocalReply(conversation, turn, text, startedAt, skills = []) {
+  turn.thinking = `Skills: ${(skills || []).join(", ") || "—"} · ${t("authModeTitle")}: ${authModeLabels()[state.authModeIndex] || ""}`;
   turn.tools = [
     { ok: true, cmd: "pi --mode rpc (local preview)", time: "0.8s", output: "" }
   ];
   turn.reply = t("localReply", { text });
-  turn.files = [
-    normalizeFile({ path: "preview/app.js", additions: 24, deletions: 6, diff: "@@ -1,3 +1,8 @@\n+ API-first chat dispatch\n+ Graceful local reply\n- Legacy timer-only path\n" })
-  ];
+  turn.files = [];
+  turn.turnFilesResolved = true;
   turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
   turn.pending = false;
   conversation.metrics = conversation.metrics || {};
@@ -5232,26 +5658,12 @@ function applyLocalReply(conversation, turn, text, startedAt) {
   conversation.metrics.totalTok = fmtTok((parseInt(String(conversation.metrics.totalTok || "0").replace(/[^\d]/g, ""), 10) || 0) + 640);
 }
 
-async function requestChatReply(conversation, turn, text, attachments, token, startedAt = performance.now()) {
+async function requestChatReply(conversation, turn, text, attachments, token, startedAt = performance.now(), preBaseline = undefined) {
   if (!state.backendOnline) {
     await delay(700);
     if (conversation.runToken !== token) return;
-    applyLocalReply(conversation, turn, text, startedAt);
+    applyLocalReply(conversation, turn, text, startedAt, turn.skills || []);
     finalizeActiveRun(conversation, turn);
-    return;
-  }
-
-  const ready = await ensureChatStream();
-  if (conversation.runToken !== token) return;
-  if (!ready) {
-    const message = t("streamUnavailable");
-    turn.pending = false;
-    turn.reply = `> ${message}`;
-    turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
-    conversation.running = false;
-    if (conversation.id === state.activeConvId) setRunningUI(false);
-    renderAll();
-    showToast(message, "danger", 2200);
     return;
   }
 
@@ -5271,22 +5683,59 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     partialMessageOutput: 0,
     started: false
   };
+  const runRef = activeRun;
+  runRef.baselineReady = (async () => {
+    let baseline = preBaseline !== undefined
+      ? preBaseline
+      : await captureTurnDiffBaseline(conversation);
+    if (baseline && typeof baseline.then === "function") baseline = await baseline;
+    if (runRef === activeRun) runRef.diffBaseline = baseline;
+    if (turn.diffBaseline === undefined || turn.diffBaseline === null) turn.diffBaseline = baseline;
+    conversation.diffBaseline = baseline;
+    return baseline;
+  })();
+
+  const ready = await ensureChatStream();
+  if (runRef !== activeRun || conversation.runToken !== token) return;
+  if (!ready) {
+    const message = t("streamUnavailable");
+    if (activeRun === runRef) activeRun = null;
+    turn.pending = false;
+    turn.reply = `> ${message}`;
+    turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
+    turn.turnFilesResolved = true;
+    conversation.running = false;
+    if (conversation.id === state.activeConvId) setRunningUI(false);
+    renderAll();
+    showToast(message, "danger", 2200);
+    return;
+  }
+  // The baseline snapshot must describe the workspace before pi starts the turn.
+  await runRef.baselineReady;
+  if (runRef !== activeRun || conversation.runToken !== token) return;
+
   try {
+    const skills = Array.isArray(turn.skills) ? turn.skills : [];
+    const bodyText = withSkillCommands(text, skills);
     const response = await API.request("/api/chat/send", {
       method: "POST",
       timeout: 30000,
-      body: buildChatPayload(conversation, text, attachments)
+      body: buildChatPayload(conversation, bodyText, attachments, { skills })
     });
+    if (runRef !== activeRun && activeRun !== null) return;
     if (conversation.runToken !== token) return;
     syncConversationSession(conversation, response);
-    if (activeRun) {
-      if (response?.sessionId) activeRun.sessionId = response.sessionId;
-      if (response?.sessionPath) activeRun.sessionPath = response.sessionPath;
+    const currentRun = activeRun || runRef;
+    if (currentRun) {
+      if (response?.sessionId) currentRun.sessionId = response.sessionId;
+      if (response?.sessionPath) currentRun.sessionPath = response.sessionPath;
     }
     if (response?.disposition === "handled") {
-      setTimeout(() => {
-        if (activeRun && !activeRun.started && activeRun.conversationId === conversation.id) {
+      setTimeout(async () => {
+        if (activeRun === runRef && !runRef.started && runRef.conversationId === conversation.id) {
           finalizeActiveRun(conversation, turn);
+          await runRef.baselineReady;
+          applyTurnDiffFiles(conversation, turn, [], runRef.diffBaseline?.rootDir || "");
         }
       }, 400);
     }
@@ -5297,6 +5746,7 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     turn.pending = false;
     turn.reply = `> ${message}`;
     turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
+    turn.turnFilesResolved = true;
     conversation.running = false;
     if (conversation.id === state.activeConvId) setRunningUI(false);
     renderAll();
@@ -5312,26 +5762,38 @@ function drainQueue(conversation) {
     if (index === -1) return;
     const [item] = state.queue.splice(index, 1);
     renderQueue();
-    dispatchTurn(conversation, item.text, item.attachments || []);
+    dispatchTurn(conversation, item.text, item.attachments || [], item.skills || []);
   }, 260);
 }
 
-async function sendSteer(conversation, text, attachments = []) {
+async function captureAndStoreQueuedBaseline(conversation) {
+  if (!conversation || !state.backendOnline) return null;
+  const cwd = await resolveWorkspaceCwd(conversation);
+  const snapshot = cwd ? await requestWorkspaceDiffSnapshot(cwd) : null;
+  conversation.queuedDiffBaseline = snapshot || conversation.diffBaseline || null;
+  return conversation.queuedDiffBaseline;
+}
+
+async function sendSteer(conversation, text, attachments = [], skills = []) {
   const ready = await ensureChatStream();
   if (!ready) throw new Error(t("streamUnavailable"));
   return API.request("/api/chat/steer", {
     method: "POST",
     timeout: 30000,
-    body: buildChatPayload(conversation, text, attachments)
+    body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
+      skills: [...(skills || [])]
+    })
   });
 }
 
-async function queueFollowUp(conversation, text, attachments = []) {
+async function queueFollowUp(conversation, text, attachments = [], skills = []) {
   const item = {
     id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     conversationId: conversation.id,
     text,
-    attachments
+    attachments,
+    skills: [...(skills || [])],
+    diffBaseline: null
   };
   state.queue.push(item);
   renderQueue();
@@ -5342,12 +5804,17 @@ async function queueFollowUp(conversation, text, attachments = []) {
   try {
     const ready = await ensureChatStream();
     if (!ready) throw new Error(t("streamUnavailable"));
+    item.diffBaseline = await captureAndStoreQueuedBaseline(conversation);
     const response = await API.request("/api/chat/send", {
       method: "POST",
       timeout: 30000,
-      body: buildChatPayload(conversation, text, attachments, { streamingBehavior: "followUp" })
+      body: buildChatPayload(conversation, withSkillCommands(text, item.skills), attachments, {
+        streamingBehavior: "followUp",
+        skills: [...item.skills]
+      })
     });
     syncConversationSession(conversation, response);
+    item.turnAttached = true;
     showToast(t("queued"), "info", 1400);
   } catch (error) {
     state.queue = state.queue.filter((entry) => entry.id !== item.id);
@@ -5413,6 +5880,7 @@ function handleSend() {
   const input = $("composerInput");
   const text = input.value.trim();
   const attachments = state.attachments.slice();
+  const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
   if (!text && !attachments.length) {
     if (conversation?.running) stopConversation(conversation);
     return;
@@ -5420,14 +5888,17 @@ function handleSend() {
   input.value = "";
   input.style.height = "";
   state.attachments = [];
+  state.selectedSkills = [];
+  renderSkills();
   renderAttachments();
   $("slashPopover").hidden = true;
   $("atPopover").hidden = true;
   const finalText = text || t("imageMessage");
   if (conversation.running) {
-    void queueFollowUp(conversation, finalText, attachments);
+    void queueFollowUp(conversation, finalText, attachments, skills);
   } else {
-    dispatchTurn(conversation, finalText, attachments);
+    const preBaseline = captureTurnDiffBaseline(conversation);
+    dispatchTurn(conversation, finalText, attachments, skills, preBaseline);
   }
 }
 
@@ -5435,6 +5906,7 @@ async function steerComposer() {
   const conversation = activeConv();
   const input = $("composerInput");
   const text = input.value.trim();
+  const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
   if (!text) return;
   if (!conversation.running) {
     handleSend();
@@ -5444,6 +5916,8 @@ async function steerComposer() {
   input.value = "";
   input.style.height = "";
   state.attachments = [];
+  state.selectedSkills = [];
+  renderSkills();
   renderAttachments();
   if (!state.backendOnline) {
     conversation.runToken = (conversation.runToken || 0) + 1;
@@ -5453,18 +5927,23 @@ async function steerComposer() {
       last.pending = false;
       if (!last.reply) last.reply = t("interrupted");
     }
-    dispatchTurn(conversation, text, attachments);
+    dispatchTurn(conversation, text || t("imageMessage"), attachments, skills);
     renderAll();
     showToast(t("steered"), "success", 1400);
     return;
   }
   try {
-    await sendSteer(conversation, text, attachments);
+    const steerBaselinePromise = captureTurnDiffBaseline(conversation);
+    await sendSteer(conversation, text, attachments, skills);
+    const steerBaseline = await steerBaselinePromise;
+    conversation.queuedDiffBaseline = steerBaseline;
     showToast(t("steered"), "success", 1400);
   } catch (error) {
     if (!input.value) {
       input.value = text;
       state.attachments = attachments;
+      state.selectedSkills = skills;
+      renderSkills();
       renderAttachments();
     }
     showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
@@ -5985,6 +6464,27 @@ function bindEvents() {
       userPinnedBottom = isNearBottom(msgScroller);
     }, { passive: true });
   }
+  $("messagesInner")?.addEventListener("click", (event) => {
+    if (event.defaultPrevented) return;
+    const reviewTarget = event.target.closest('[data-action="review"], .files-changed-card .review-link');
+    if (reviewTarget) {
+      const card = reviewTarget.closest(".files-changed-card");
+      const section = reviewTarget.closest(".turn-block");
+      const conversation = activeConv();
+      if (!card || !section || !conversation) return;
+      const turnId = reviewTarget.dataset.turnId || card.dataset.turnId || section.id.replace(/^turn-/, "");
+      const turn = (conversation.turns || []).find((item) => String(item.id) === String(turnId));
+      event.preventDefault();
+      event.stopPropagation();
+      openReview(conversation, turn ? turn.files : [], undefined, turn?.id || turnId, turn?.user || "");
+      return;
+    }
+    const head = event.target.closest('.files-changed-card .files-changed-head');
+    if (head && !event.target.closest(".files-changed-row")) {
+      event.stopPropagation();
+      toggleFilesChangedCard(head.closest(".files-changed-card"));
+    }
+  });
   const composer = $("composerInput");
   composer.addEventListener("input", () => {
     composer.style.height = "auto";

@@ -59,6 +59,9 @@ func TestWorkspaceDiffAggregatesTrackedAndUntrackedChanges(t *testing.T) {
 	if !strings.Contains(summary.Files[0].Patch, "+three") || !strings.Contains(summary.Files[1].Patch, "+hello") {
 		t.Fatalf("patches were not attached to changed files")
 	}
+	if !strings.Contains(summary.Files[1].Patch, "@@ -0,0 +1,1 @@") {
+		t.Fatalf("untracked patch is missing a hunk header: %q", summary.Files[1].Patch)
+	}
 }
 
 func TestWorkspaceDiffRejectsNonGitDirectory(t *testing.T) {

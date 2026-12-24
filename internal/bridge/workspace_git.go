@@ -256,6 +256,9 @@ func buildUntrackedChange(repoRoot, path string) (session.ChangedFile, error) {
 		builder.WriteString("\nnew file mode 100644\n--- /dev/null\n+++ b/")
 		builder.WriteString(path)
 		builder.WriteByte('\n')
+		if file.Additions > 0 {
+			fmt.Fprintf(&builder, "@@ -0,0 +1,%d @@\n", file.Additions)
+		}
 		for _, line := range strings.SplitAfter(string(data), "\n") {
 			if line == "" {
 				continue
