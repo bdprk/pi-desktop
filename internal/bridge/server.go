@@ -484,6 +484,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("GET /api/heatmap", s.handleHeatmap)
+	mux.HandleFunc("GET /api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("POST /api/update/download", s.handleUpdateDownload)
+	mux.HandleFunc("POST /api/update/install", s.handleUpdateInstall)
 
 	mux.HandleFunc("GET /api/sessions", s.handleSessions)
 	mux.HandleFunc("POST /api/sessions/action", s.handleSessionAction)
@@ -515,7 +518,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/memlog/sleep", s.handleMemlogSleep)
 
 	mux.HandleFunc("POST /api/chat/send", s.handleChatSend)
+	mux.HandleFunc("POST /api/chat/followup", s.handleChatFollowUp)
 	mux.HandleFunc("POST /api/chat/steer", s.handleChatSteer)
+	mux.HandleFunc("POST /api/chat/queue/clear", s.handleChatQueueClear)
 	mux.HandleFunc("POST /api/chat/abort", s.handleChatAbort)
 	mux.HandleFunc("POST /api/chat/fork", s.handleChatFork)
 	mux.HandleFunc("POST /api/chat/ui/reply", s.handleChatUIReply)
@@ -2209,18 +2214,28 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
-	client, info, err := s.chat.Ensure(req)
-	if err != nil {
-		writeChatError(w, err)
+	behavior := strings.TrimSpace(req.StreamingBehavior)
+	switch behavior {
+	case "", "steer", "followUp":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid streamingBehavior: must be 'steer' or 'followUp'")
 		return
+	}
+	client, info, err := s.chat.ClientFor(req)
+	if err != nil {
+		client, info, err = s.chat.Ensure(req)
+		if err != nil {
+			writeChatError(w, err)
+			return
+		}
 	}
 	payload := map[string]any{"type": "prompt", "message": message}
 	if len(req.Images) > 0 {
 		payload["images"] = req.Images
 	}
-	behavior := strings.TrimSpace(req.StreamingBehavior)
 	if behavior == "" && s.chat.RunningFor(client) {
-		behavior = "followUp"
+		writeError(w, http.StatusConflict, "pi session is already running; specify streamingBehavior 'steer' or 'followUp'")
+		return
 	}
 	if behavior != "" {
 		payload["streamingBehavior"] = behavior
@@ -2238,6 +2253,48 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		"ok":          true,
 		"accepted":    true,
 		"disposition": disposition,
+		"sessionId":   info.SessionID,
+		"sessionPath": info.SessionPath,
+		"running":     s.chat.RunningFor(client),
+	})
+}
+
+func (s *Server) handleChatFollowUp(w http.ResponseWriter, r *http.Request) {
+	var req ChatRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	message := req.messageText()
+	if strings.TrimSpace(message) == "" {
+		writeError(w, http.StatusBadRequest, "message is required")
+		return
+	}
+	client, info, err := s.chat.ClientFor(req)
+	if err != nil {
+		client, info, err = s.chat.Ensure(req)
+		if err != nil {
+			writeChatError(w, err)
+			return
+		}
+	}
+	payload := map[string]any{
+		"type":              "prompt",
+		"message":           message,
+		"streamingBehavior": "followUp",
+	}
+	if len(req.Images) > 0 {
+		payload["images"] = req.Images
+	}
+	response, err := s.chat.Command(client, payload, 15*time.Second)
+	if err != nil {
+		writeChatError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"accepted":    true,
+		"disposition": firstNonEmpty(response.Disposition, rawString(response.Raw, "data", "disposition")),
 		"sessionId":   info.SessionID,
 		"sessionPath": info.SessionPath,
 		"running":     s.chat.RunningFor(client),
@@ -2265,6 +2322,12 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := map[string]any{"type": "steer", "message": message}
+	if !s.chat.RunningFor(client) {
+		// A standalone steer command only queues a message; it does not start
+		// a run when the session is idle. Use prompt semantics instead so the
+		// message is never stranded in the queue.
+		payload = map[string]any{"type": "prompt", "message": message, "streamingBehavior": "steer"}
+	}
 	if len(req.Images) > 0 {
 		payload["images"] = req.Images
 	}
@@ -2278,6 +2341,37 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		"queued":      true,
 		"disposition": firstNonEmpty(response.Disposition, rawString(response.Raw, "data", "disposition")),
 		"running":     s.chat.RunningFor(client),
+	})
+}
+
+func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
+	var req ChatRequest
+	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	client, _, err := s.chat.ClientFor(req)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	response, err := s.chat.Command(client, map[string]any{"type": "clear_queue"}, 15*time.Second)
+	if err != nil {
+		writeChatError(w, err)
+		return
+	}
+	steering := rawStringSlice(response.Raw, "data", "steering")
+	if steering == nil {
+		steering = rawStringSlice(response.Raw, "steering")
+	}
+	followUp := rawStringSlice(response.Raw, "data", "followUp")
+	if followUp == nil {
+		followUp = rawStringSlice(response.Raw, "followUp")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"steering": nonNilStrings(steering),
+		"followUp": nonNilStrings(followUp),
 	})
 }
 
@@ -2916,6 +3010,12 @@ func (m *chatManager) findSessionLocked(sessionID, sessionPath string) *chatSess
 		if sessionID != "" && sessionID == session.sessionID {
 			return session
 		}
+		if sessionID != "" {
+			normalized := strings.ToLower(sessionID)
+			if session.key == "new-id:"+normalized || session.key == "id:"+normalized {
+				return session
+			}
+		}
 	}
 	return nil
 }
@@ -2933,6 +3033,8 @@ func (m *chatManager) ClientFor(req ChatRequest) (piRPCClient, chatSessionInfo, 
 	if session == nil {
 		return nil, chatSessionInfo{}, errors.New("no active pi session for this conversation; send a prompt first")
 	}
+	session.lastActive = time.Now()
+	m.focusedKey = session.key
 	return session.client, chatSessionInfo{
 		SessionID:     session.sessionID,
 		SessionPath:   session.sessionPath,
@@ -3791,6 +3893,44 @@ func rawString(raw map[string]any, keys ...string) string {
 		return text
 	}
 	return ""
+}
+
+// rawStringSlice reads a string array from a nested raw JSON object. It
+// returns nil when the path does not exist so callers can distinguish a
+// missing field from an empty queue.
+func rawStringSlice(raw map[string]any, keys ...string) []string {
+	current := any(raw)
+	for _, key := range keys {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return nil
+		}
+		current, ok = object[key]
+		if !ok {
+			return nil
+		}
+	}
+	values, ok := current.([]any)
+	if !ok {
+		if items, ok := current.([]string); ok {
+			return append([]string(nil), items...)
+		}
+		return nil
+	}
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		if text, ok := value.(string); ok {
+			result = append(result, text)
+		}
+	}
+	return result
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 func rawBool(raw map[string]any, keys ...string) bool {

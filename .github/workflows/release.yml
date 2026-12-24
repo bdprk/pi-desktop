@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Build executable
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.appVersion=$version" -o pi-desktop.exe .
+          if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+          $bytes = [System.IO.File]::ReadAllBytes("pi-desktop.exe")
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3c)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+          if ($subsystem -ne 2) { throw "expected WINDOWS_GUI subsystem, got $subsystem" }
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pi-desktop.exe
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
