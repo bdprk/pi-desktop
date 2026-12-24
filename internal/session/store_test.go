@@ -454,7 +454,7 @@ func TestWorktreeLifecycleAndWorkspaceDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectGitRepo nested: %v", err)
 	}
-	if !pathsEqual(detected.Root, repo) {
+	if !sameFileSystemPath(t, detected.Root, repo) {
 		t.Fatalf("root = %q, want %q", detected.Root, repo)
 	}
 	if detected.Branch != "main" {
@@ -510,7 +510,7 @@ func TestWorktreeLifecycleAndWorkspaceDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorktree reuse: %v", err)
 	}
-	if !pathsEqual(reused.Path, worktreePath) {
+	if !sameFileSystemPath(t, reused.Path, worktreePath) {
 		t.Fatalf("reused path = %q, want %q", reused.Path, worktreePath)
 	}
 
@@ -541,6 +541,22 @@ func TestWorktreeLifecycleAndWorkspaceDiff(t *testing.T) {
 	if strings.TrimSpace(branches) != "" {
 		t.Fatalf("branch still exists: %q", branches)
 	}
+}
+
+// sameFileSystemPath resolves symlinks and Windows 8.3 short names before
+// comparing. Git reports canonical long paths, while t.TempDir may hand back
+// the short form (for example RUNNER~1) on GitHub-hosted Windows runners.
+func sameFileSystemPath(t *testing.T, left, right string) bool {
+	t.Helper()
+	leftResolved, err := filepath.EvalSymlinks(left)
+	if err != nil {
+		t.Fatalf("resolve path %q: %v", left, err)
+	}
+	rightResolved, err := filepath.EvalSymlinks(right)
+	if err != nil {
+		t.Fatalf("resolve path %q: %v", right, err)
+	}
+	return pathsEqual(leftResolved, rightResolved)
 }
 
 func writeUsageSession(t *testing.T, path, id, cwd string, at time.Time, input, output, cacheRead, cacheWrite int64) {
