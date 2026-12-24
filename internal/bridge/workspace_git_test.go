@@ -70,6 +70,25 @@ func TestWorkspaceDiffRejectsNonGitDirectory(t *testing.T) {
 	}
 }
 
+func TestBuildUntrackedChangeSkipsPatchForLargeFile(t *testing.T) {
+	repo := t.TempDir()
+	path := "huge.txt"
+	content := strings.Repeat("line\n", maxWorkspacePatchBytes/4)
+	if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	change, err := buildUntrackedChange(repo, path)
+	if err != nil {
+		t.Fatalf("buildUntrackedChange: %v", err)
+	}
+	if change.Patch != "" {
+		t.Fatalf("large untracked file should not produce a patch, got %d bytes", len(change.Patch))
+	}
+	if change.Additions != maxWorkspacePatchBytes/4 {
+		t.Fatalf("additions = %d, want %d", change.Additions, maxWorkspacePatchBytes/4)
+	}
+}
+
 func runTestGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	command := exec.Command("git", append([]string{"-C", dir}, args...)...)

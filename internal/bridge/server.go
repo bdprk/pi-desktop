@@ -763,13 +763,20 @@ type sessionDetailTurn struct {
 
 // sessionDetailResponse is the payload returned by GET /api/sessions/detail.
 type sessionDetailResponse struct {
-	SessionID   string                `json:"sessionId"`
-	Cwd         string                `json:"cwd"`
-	ContextPct  float64               `json:"contextPct"`
-	TotalTokens int64                 `json:"totalTokens"`
-	CacheHit    float64               `json:"cacheHit"`
-	Turns       []sessionDetailTurn   `json:"turns"`
-	Files       []session.ChangedFile `json:"files"`
+	SessionID      string                `json:"sessionId"`
+	Cwd            string                `json:"cwd"`
+	Model          string                `json:"model,omitempty"`
+	Provider       string                `json:"provider,omitempty"`
+	ContextWindow  int64                 `json:"contextWindow"`
+	ContextTokens  int64                 `json:"contextTokens"`
+	ContextPct     float64               `json:"contextPct"`
+	TotalTokens    int64                 `json:"totalTokens"`
+	CacheHit       float64               `json:"cacheHit"`
+	Turns          []sessionDetailTurn   `json:"turns"`
+	Files          []session.ChangedFile `json:"files"`
+	HasMore        bool                  `json:"hasMore"`
+	NextBefore     string                `json:"nextBefore,omitempty"`
+	TotalTurnCount int                   `json:"totalTurnCount"`
 }
 
 func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
@@ -789,36 +796,83 @@ func (s *Server) handleSessionDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "read session history: "+err.Error())
 		return
 	}
-	turns := detail.Turns
-	cwd := firstNonEmpty(item.Cwd, item.ProjectPath)
-	diff, err := workspaceDiff(r.Context(), cwd)
-	if err != nil {
-		// A missing/non-git workspace is not fatal: still return the history.
-		diff = &session.DiffSummary{}
+	allTurns := detail.Turns
+	limit := parsePositiveQueryInt(r, "limit", 20, 100)
+	before := strings.TrimSpace(r.URL.Query().Get("before"))
+	start := 0
+	end := len(allTurns)
+	if before != "" {
+		beforeIndex := -1
+		for index, turn := range allTurns {
+			if turn.EntryID == before || turn.ID == before || turn.AssistantEntryID == before {
+				beforeIndex = index
+				break
+			}
+		}
+		switch {
+		case beforeIndex < 0:
+			start = maxInt(0, len(allTurns)-limit)
+		case beforeIndex == 0:
+			end = 0
+		default:
+			end = beforeIndex
+			start = maxInt(0, end-limit)
+		}
+	} else {
+		start = maxInt(0, len(allTurns)-limit)
 	}
+	turns := allTurns[start:end]
+	hasMore := start > 0
+	nextBefore := ""
+	if hasMore && len(turns) > 0 {
+		nextBefore = firstNonEmpty(turns[0].EntryID, turns[0].ID)
+	}
+	turns = truncateSessionDetailTurns(turns)
+	cwd := firstNonEmpty(item.Cwd, item.ProjectPath)
 	contextWindow := s.resolveSessionContextWindow(detail.Provider, detail.Model)
 	var (
-		contextPct  float64
-		totalTokens int64
-		cacheHit    float64
+		contextPct    float64
+		contextTokens int64
+		totalTokens   int64
+		cacheHit      float64
 	)
 	if detail.LastAssistantUsage != nil {
 		usage := *detail.LastAssistantUsage
 		totalTokens = usage.TotalTokens
+		contextTokens = usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+		if contextTokens <= 0 {
+			contextTokens = totalTokens
+		}
 		cacheHit = usage.CacheHitRate()
-		contextPct = roundPercentage(float64(totalTokens) / float64(contextWindow) * 100)
+		if contextWindow > 0 {
+			contextPct = roundPercentage(float64(contextTokens) / float64(contextWindow) * 100)
+		}
 	}
 	if len(turns) > 0 && strings.TrimSpace(item.Name) == "" {
-		s.maybeGenerateTitle(item.ID, turns[0].User, turns[0].Reply)
+		s.maybeGenerateTitle(item.ID, allTurns[0].User, allTurns[0].Reply)
+	}
+	var files []session.ChangedFile
+	if r.URL.Query().Get("includeFiles") == "1" {
+		diff, err := workspaceDiff(r.Context(), cwd)
+		if err == nil && diff != nil {
+			files = diff.Files
+		}
 	}
 	response := sessionDetailResponse{
-		SessionID:   item.ID,
-		Cwd:         cwd,
-		ContextPct:  contextPct,
-		TotalTokens: totalTokens,
-		CacheHit:    cacheHit,
-		Turns:       turns,
-		Files:       nonNil(diff.Files),
+		SessionID:      item.ID,
+		Cwd:            cwd,
+		Model:          detail.Model,
+		Provider:       detail.Provider,
+		ContextWindow:  contextWindow,
+		ContextTokens:  contextTokens,
+		ContextPct:     contextPct,
+		TotalTokens:    totalTokens,
+		CacheHit:       cacheHit,
+		Turns:          turns,
+		Files:          nonNil(files),
+		HasMore:        hasMore,
+		NextBefore:     nextBefore,
+		TotalTurnCount: len(allTurns),
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -984,7 +1038,7 @@ func loadSessionDetail(filePath string) (loadedSessionDetail, error) {
 	current := sessionDetailTurn{}
 	haveTurn := false
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -1146,6 +1200,60 @@ func matchingModelContextWindow(models []config.ModelInfo, provider, model strin
 
 func roundPercentage(value float64) float64 {
 	return math.Round(value*100) / 100
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func parsePositiveQueryInt(r *http.Request, key string, fallback, maxValue int) int {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	if maxValue > 0 && value > maxValue {
+		return maxValue
+	}
+	return value
+}
+
+const (
+	maxSessionDetailReplyRunes    = 40000
+	maxSessionDetailThinkingRunes = 20000
+	maxSessionDetailAnchorRunes   = 4000
+	maxSessionDetailToolArgBytes  = 8000
+)
+
+func truncateSessionDetailTurns(turns []sessionDetailTurn) []sessionDetailTurn {
+	out := make([]sessionDetailTurn, len(turns))
+	for index, turn := range turns {
+		turn.Reply = truncateString(turn.Reply, maxSessionDetailReplyRunes)
+		turn.Thinking = truncateString(turn.Thinking, maxSessionDetailThinkingRunes)
+		turn.Anchor = truncateString(turn.Anchor, maxSessionDetailAnchorRunes)
+		turn.User = truncateString(turn.User, maxSessionDetailReplyRunes)
+		if len(turn.Tools) > 0 {
+			tools := make([]sessionToolCall, len(turn.Tools))
+			copy(tools, turn.Tools)
+			for toolIndex := range tools {
+				if data, err := json.Marshal(tools[toolIndex].Arguments); err == nil && len(data) > maxSessionDetailToolArgBytes {
+					tools[toolIndex].Arguments = map[string]any{
+						"_truncated": true,
+						"preview":    truncateString(string(data), maxSessionDetailToolArgBytes),
+					}
+				}
+			}
+			turn.Tools = tools
+		}
+		out[index] = turn
+	}
+	return out
 }
 
 func messageText(raw json.RawMessage) string {
