@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -189,5 +190,118 @@ func TestFindSessionLockedMatchesTemporaryConversationKey(t *testing.T) {
 	manager.mu.Unlock()
 	if found != state {
 		t.Fatalf("findSessionLocked(temp id) = %#v, want %#v", found, state)
+	}
+}
+
+func TestChatSendSteerAndFollowUpPublishChatSubmission(t *testing.T) {
+	for _, behavior := range []string{"steer", "followUp"} {
+		t.Run(behavior, func(t *testing.T) {
+			server, client, _ := newChatQueueTestServer(t, true)
+			history, stream, cancel := server.chat.Attach(0, true)
+			defer cancel()
+			events := make(chan map[string]any, 16)
+			go func() {
+				for event := range stream {
+					var decoded map[string]any
+					if err := json.Unmarshal(event.Data, &decoded); err == nil {
+						events <- decoded
+					}
+				}
+			}()
+			body, err := json.Marshal(map[string]any{
+				"sessionId":         "session-A",
+				"message":           "look at @D:/work/awesome-mygo and fix it",
+				"submissionId":      "sub_123",
+				"streamingBehavior": behavior,
+				"images":            []map[string]any{{"type": "image", "data": "QUJD", "mimeType": "image/png"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				server.handleChatSend(rec, httptest.NewRequest(http.MethodPost, "/api/chat/send", bytes.NewReader(body)))
+				close(done)
+			}()
+			var command map[string]any
+			select {
+			case command = <-client.sent:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for prompt command")
+			}
+			if command["type"] != "prompt" || command["streamingBehavior"] != behavior {
+				t.Fatalf("unexpected command: %#v", command)
+			}
+			respondToSentCommand(t, client, command, map[string]any{"disposition": "queued"})
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("handleChatSend did not finish")
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d, body=%s", rec.Code, rec.Body.String())
+			}
+			found := false
+			for !found {
+				var decoded map[string]any
+				select {
+				case decoded = <-events:
+				case <-time.After(1500 * time.Millisecond):
+					t.Fatalf("chat_submission event missing or incorrect; history=%#v", history)
+				}
+				if rawString(decoded, "type") != "chat_submission" {
+					continue
+				}
+				if rawString(decoded, "submissionId") != "sub_123" ||
+					rawString(decoded, "kind") != behavior ||
+					rawString(decoded, "message") != "look at @D:/work/awesome-mygo and fix it" ||
+					rawString(decoded, "sessionId") != "session-A" {
+					continue
+				}
+				images, _ := decoded["images"].([]any)
+				if len(images) != 1 {
+					continue
+				}
+				found = true
+			}
+		})
+	}
+}
+
+func TestChatQueueGetReturnsPiQueues(t *testing.T) {
+	server, client, _ := newChatQueueTestServer(t, true)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		server.handleChatQueueGet(rec, httptest.NewRequest(http.MethodGet, "/api/chat/queue?sessionId=session-A", nil))
+		close(done)
+	}()
+	var command map[string]any
+	select {
+	case command = <-client.sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for get_queue command")
+	}
+	if command["type"] != "get_queue" {
+		t.Fatalf("unexpected command: %#v", command)
+	}
+	respondToSentCommand(t, client, command, map[string]any{
+		"steering": []any{"steer one"},
+		"followUp": []any{"follow one"},
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleChatQueueGet did not finish")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"steer one"`, `"follow one"`} {
+		if !bytes.Contains([]byte(body), []byte(want)) {
+			t.Fatalf("body=%s, missing %s", body, want)
+		}
 	}
 }

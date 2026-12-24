@@ -422,6 +422,7 @@
             <div id="composerBox" class="composer-box sparkle-enabled">
               <div id="skillsChips" class="skills-chips" hidden></div>
               <textarea id="composerInput" class="composer-textarea" rows="2" placeholder="输入消息，/ 调出斜杠命令；运行中发送自动排队…"></textarea>
+              <div id="composerModeHint" class="composer-mode-hint" hidden></div>
 
               <div class="composer-toolbar">
                 <div class="toolbar-group">
@@ -472,6 +473,10 @@
                   </div>
 
                   <!-- Send / Stop -->
+                  <button id="btnQueueFollowUp" class="queue-send-btn" type="button" hidden data-tt-key="queueSend">
+                    <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M4 7h16M4 12h11M4 17h6"/><path d="m17 15 3 3-3 3"/></svg>
+                    <span>排队</span>
+                  </button>
                   <button id="btnSend" class="send-btn" type="button" data-tt-key="send">
                     <svg class="icon" style="width:16px;height:16px" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
                   </button>
