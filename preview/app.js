@@ -3901,10 +3901,13 @@ function syncConversationSession(conversation, payload = {}) {
 
 function syncBridgeStatus(status = {}, allowIdleFinalize = false) {
   const conversation = activeRunTarget()?.conversation
-    || state.conversations.find((item) => status.sessionId && (item.sessionId === status.sessionId || item.id === status.sessionId))
-    || activeConv();
-  if (conversation) syncConversationSession(conversation, status);
-  if (status.running && conversation && !activeRun) {
+    || state.conversations.find((item) =>
+      (status.sessionId && (item.sessionId === status.sessionId || item.id === status.sessionId))
+      || (status.sessionPath && item.sessionPath && item.sessionPath === status.sessionPath)
+    );
+  if (!conversation) return;
+  syncConversationSession(conversation, status);
+  if (status.running && !activeRun) {
     conversation.running = true;
     renderSidebar();
     if (conversation.id === state.activeConvId) setRunningUI(true);

@@ -2780,10 +2780,11 @@ func (m *chatManager) matchesLocked(info chatSessionInfo, key string) bool {
 	if info.SessionID != "" && info.SessionID == m.sessionID {
 		return true
 	}
-	return info.SessionID == "" &&
-		info.SessionPath == "" &&
-		info.Cwd != "" &&
-		sameLocalPath(info.Cwd, m.cwd)
+	if info.SessionID == "" && info.SessionPath == "" {
+		// Brand new conversation: never reuse an existing session even if cwd matches.
+		return false
+	}
+	return false
 }
 
 func sameLocalPath(left, right string) bool {
