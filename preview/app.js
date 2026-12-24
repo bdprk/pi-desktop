@@ -4866,6 +4866,7 @@ function applyAssistantMessage(turn, message) {
     activeRun.messageText = "";
     activeRun.thinkingPrefix = String(turn.thinking || "");
     activeRun.thinkingText = "";
+    activeRun.segmentChars = 0;
   } else if (finalReply) {
     turn.reply = String(turn.reply || "") + finalReply;
   } else if (finalThinking) {
@@ -4910,11 +4911,37 @@ function estimateOutputTokens(chars) {
   return Math.max(0, Number(chars) || 0) / 4;
 }
 
+function liveOutputTokens(run) {
+  if (!run) return 0;
+  const completed = Math.max(0, Number(run.completedOutputTokens) || 0);
+  const partial = Math.max(0, Number(run.partialMessageOutput) || 0);
+  const estimatedPartial = estimateOutputTokens(run.segmentChars);
+  return completed + Math.max(partial, estimatedPartial);
+}
+
+function markResponseStart(conversation, run, now = performance.now()) {
+  if (!conversation || !run || run.responseStartedAt) return false;
+  run.responseStartedAt = now;
+  const requestStartedAt = Number(run.requestStartedAt) || Number(run.startedAt) || now;
+  run.ttftSeconds = Math.max(0, (now - requestStartedAt) / 1000);
+  conversation.metrics = conversation.metrics || {};
+  conversation.metrics.ttft = `${run.ttftSeconds.toFixed(1)}s`;
+  return true;
+}
+
+function markFirstToken(conversation, run, now = performance.now()) {
+  if (!conversation || !run) return false;
+  markResponseStart(conversation, run, now);
+  if (run.firstTokenAt) return false;
+  run.firstTokenAt = now;
+  return true;
+}
+
 function updateLiveTokenSpeed(conversation, run, now = performance.now()) {
   if (!conversation || !run?.firstTokenAt) return;
   const elapsed = Math.max(0.1, (now - run.firstTokenAt) / 1000);
   conversation.metrics = conversation.metrics || {};
-  conversation.metrics.tps = formatTokenSpeed(estimateOutputTokens(run.streamChars) / elapsed);
+  conversation.metrics.tps = formatTokenSpeed(liveOutputTokens(run) / elapsed);
 }
 
 function recordStreamDelta(conversation, run, deltaText) {
@@ -4923,14 +4950,19 @@ function recordStreamDelta(conversation, run, deltaText) {
   if (!text.length) return;
   const now = performance.now();
   conversation.metrics = conversation.metrics || {};
-  if (!run.firstTokenAt) {
-    run.firstTokenAt = now;
-    run.ttftSeconds = Math.max(0, (now - run.startedAt) / 1000);
-    conversation.metrics.ttft = `${run.ttftSeconds.toFixed(1)}s`;
-  }
+  markFirstToken(conversation, run, now);
   run.streamChars = (Number(run.streamChars) || 0) + text.length;
+  run.segmentChars = (Number(run.segmentChars) || 0) + text.length;
   updateLiveTokenSpeed(conversation, run, now);
   if (conversation.id === state.activeConvId) renderTopbar();
+}
+
+function refreshLiveMetrics() {
+  const target = activeRunTarget();
+  const run = activeRun;
+  if (!target || !run?.firstTokenAt) return;
+  updateLiveTokenSpeed(target.conversation, run);
+  if (target.conversation.id === state.activeConvId) renderTopbar();
 }
 
 function applyUsageMetrics(conversation, rawUsage, options = {}) {
@@ -4950,7 +4982,7 @@ function applyUsageMetrics(conversation, rawUsage, options = {}) {
       if (!options.final) run.partialMessageOutput = output;
       run.lastUsageOutput = output;
     }
-    if (run.firstTokenAt && run.ttftSeconds != null) {
+    if (run.responseStartedAt && run.ttftSeconds != null) {
       conversation.metrics.ttft = `${run.ttftSeconds.toFixed(1)}s`;
     }
   }
@@ -5048,7 +5080,9 @@ function handleMessageStart(event) {
   const { conversation, turn } = target;
   const message = event.message;
   if (message?.role === "assistant") {
+    markResponseStart(conversation, activeRun, performance.now());
     activeRun.messageSeq = (activeRun.messageSeq || 0) + 1;
+    activeRun.segmentChars = 0;
     if (!activeRun.usageByMessage) activeRun.usageByMessage = new Map();
     activeRun.replyPrefix = String(turn.reply || "");
     activeRun.messageText = contentText(message.content);
@@ -5110,6 +5144,7 @@ function handleMessageUpdate(event) {
 function handleToolStart(event) {
   const target = activeRunTarget();
   if (!target) return;
+  markResponseStart(target.conversation, activeRun, performance.now());
   const tool = findOrCreateTool(target.turn, event);
   tool.running = true;
   tool.ok = true;
@@ -5857,6 +5892,9 @@ function dispatchTurn(conversation, text, attachments = [], skills = [], preBase
   conversation.turns.push(turn);
   conversation.running = true;
   conversation.cancelled = false;
+  conversation.metrics = conversation.metrics || {};
+  conversation.metrics.ttft = "—";
+  conversation.metrics.tps = "— token/s";
   const token = turn.runToken;
   if (conversation.id === state.activeConvId) {
     setRunningUI(true);
@@ -5902,8 +5940,11 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     messageText: "",
     thinkingPrefix: String(turn.thinking || ""),
     thinkingText: "",
+    requestStartedAt: null,
+    responseStartedAt: null,
     firstTokenAt: null,
     streamChars: 0,
+    segmentChars: 0,
     ttftSeconds: null,
     completedOutputTokens: 0,
     partialMessageOutput: 0,
@@ -5943,6 +5984,7 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
   try {
     const skills = Array.isArray(turn.skills) ? turn.skills : [];
     const bodyText = withSkillCommands(text, skills);
+    runRef.requestStartedAt = performance.now();
     const response = await API.request("/api/chat/send", {
       method: "POST",
       timeout: 30000,
@@ -6955,6 +6997,7 @@ function boot() {
   bindTooltipEvents();
   bindEvents();
   renderAll();
+  setInterval(refreshLiveMetrics, 200);
   void bootstrap();
 }
 
