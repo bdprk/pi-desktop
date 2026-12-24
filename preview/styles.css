@@ -735,6 +735,11 @@ body.image-lightbox-open { overflow: hidden; }
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface-muted));
   animation: queueSteerIn var(--dur-base) var(--ease) both;
 }
+.turn-queued-message .turn-anchor-title::after {
+  content: " · 插话中";
+  color: var(--accent);
+  font-weight: 500;
+}
 @keyframes queueSteerIn {
   from { opacity: 0; transform: translateY(4px) scale(0.995); }
   to { opacity: 1; transform: translateY(0) scale(1); }
