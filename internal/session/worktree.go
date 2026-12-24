@@ -650,6 +650,7 @@ func listWorktrees(ctx context.Context, repoRoot string) ([]Worktree, error) {
 func runGit(ctx context.Context, dir string, args ...string) (stdout string, stderr string, err error) {
 	command := exec.CommandContext(ctx, "git", args...)
 	command.Dir = dir
+	hideChildWindow(command)
 	command.Env = append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",

@@ -65,6 +65,10 @@ const STRINGS = {
   noProject: ["未绑定项目", "No project"],
   task: ["任务", "Task"],
   queueBadge: ["排队 #{number}", "Queued #{number}"],
+  steerBadge: ["插话", "Steer"],
+  steerHint: ["Ctrl+Enter / Enter 立即插话", "Ctrl+Enter / Enter to steer"],
+  queueHint: ["点「排队」Follow-up", "Click Queue for follow-up"],
+  queueSend: ["排队发送", "Queue follow-up"],
   queueSteer: ["立即发送", "Steer"],
   queueEdit: ["拉回编辑", "Edit"],
   queueUp: ["上移", "Move up"],
@@ -185,6 +189,16 @@ const STRINGS = {
   latestVersion: ["当前已是最新版本", "You are on the latest version"],
   autoUpdate: ["自动检查更新", "Automatically check for updates"],
   autoUpdateDesc: ["启动时后台检测新版本发布", "Check for new releases in the background at launch"],
+  checkingForUpdates: ["正在检查更新…", "Checking for updates…"],
+  updateAvailable: ["发现新版本 {version}", "Version {version} is available"],
+  updateFailed: ["检查更新失败：{message}", "Failed to check for updates: {message}"],
+  downloadUpdate: ["下载并安装", "Download and install"],
+  downloadingUpdate: ["正在下载更新…", "Downloading update…"],
+  installingUpdate: ["正在安装更新…", "Installing update…"],
+  updateRestarting: ["更新已下载，应用即将自动重启完成安装", "Update downloaded. The app will restart to finish installing."],
+  updateInstallFailed: ["下载或安装更新失败：{message}", "Failed to download or install the update: {message}"],
+  releaseNotes: ["更新说明", "Release notes"],
+  publishedAt: ["发布日期", "Published"],
   settingsSaved: ["设置已保存", "Settings saved"],
   projectModalTitle: ["创建项目", "Create project"],
   projectName: ["项目名称", "Project name"],
@@ -226,6 +240,7 @@ const STRINGS = {
   addImage: ["添加图片", "Add image"],
   imageAttached: ["已添加图片", "Image attached"],
   imageMessage: ["[图片]", "[Image]"],
+  imageReadFailed: ["无法读取图片内容，请重新拖入或粘贴", "Could not read the image. Please drop or paste it again."],
   authModeTitle: ["授权模式（.pi）", "Approval mode (.pi)"],
   authAlwaysDesc: ["自动执行所有工具与命令", "Run all tools and commands automatically"],
   authAskDesc: ["写入文件与执行命令前弹窗确认", "Confirm before writing files or running commands"],
@@ -259,6 +274,11 @@ const STRINGS = {
   authModes: ["始终授权|Ask 确认|Plan 只读", "Always Allow|Ask Confirm|Plan Read-Only"],
   taskAnchor: ["任务 · {title}", "Task · {title}"]
 };
+
+Object.assign(STRINGS, {
+  steerPlaceholder: ["立即插话到当前会话（Ctrl+Enter / Enter 发送）…", "Steer this run now (Ctrl+Enter / Enter to send)…"],
+  followUpPlaceholder: ["排队 Follow-up，模型回答完后自动发送…", "Queue follow-up — sent after the current answer…"]
+});
 
 function t(key, vars = {}) {
   const entry = STRINGS[key];
@@ -357,6 +377,7 @@ Object.assign(STRINGS, {
   closeWindow: ["关闭窗口", "Close window"],
   send: ["发送", "Send"],
   stop: ["停止生成", "Stop generating"],
+  queueSend: ["排队发送", "Queue follow-up"],
   more: ["更多操作", "More actions"],
   queueSteer: ["立即发送", "Steer"],
   queueEdit: ["拉回编辑", "Edit"],
@@ -528,6 +549,25 @@ function contentText(content) {
     if (typeof content.content === "string") return content.content;
   }
   return "";
+}
+
+function contentImages(content) {
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((part) => part && typeof part === "object" && part.type === "image")
+    .map((part, index) => {
+      let data = String(part.data || "").trim();
+      let mimeType = String(part.mimeType || part.mime_type || "").trim();
+      if (part.source && typeof part.source === "object") {
+        if (!data) data = String(part.source.data || "").trim();
+        if (!mimeType) mimeType = String(part.source.media_type || part.source.mediaType || "").trim();
+        if (part.source.type === "url" && part.source.url) {
+          return { name: `image-${index + 1}`, url: String(part.source.url) };
+        }
+      }
+      return data ? { name: `image-${index + 1}`, data, mimeType: mimeType || "image/png" } : null;
+    })
+    .filter(Boolean);
 }
 
 function normalizeLanguage(value) {
@@ -845,6 +885,195 @@ function normalizeFiles(input) {
   return input.map((item) => normalizeFile(item)).filter(Boolean);
 }
 
+const IMAGE_EXTENSION_MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif"
+};
+
+function attachmentId(prefix = "a") {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function imageMimeForPath(value) {
+  const path = String(value || "").trim();
+  const dot = path.lastIndexOf(".");
+  if (dot < 0) return "";
+  return IMAGE_EXTENSION_MIME[path.slice(dot).toLowerCase()] || "";
+}
+
+function isImageMime(value) {
+  return /^image\//i.test(String(value || "").trim());
+}
+
+function isImageAttachment(attachment) {
+  if (!attachment) return false;
+  if (attachment.kind === "image") return true;
+  if (attachment.kind === "file" || attachment.kind === "folder") return false;
+  return isImageMime(attachment.mimeType || attachment.type) || Boolean(imageMimeForPath(attachment.name || attachment.path));
+}
+
+function isImageFile(file) {
+  return Boolean(file && (isImageMime(file.type) || imageMimeForPath(file.name)));
+}
+
+function attachmentNameFromPath(value) {
+  const path = String(value || "").trim();
+  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
+function stripDataUrl(value) {
+  const text = String(value || "");
+  const comma = text.indexOf(",");
+  return comma >= 0 ? text.slice(comma + 1) : text;
+}
+
+function parseDataUrl(value) {
+  const text = String(value || "").trim();
+  const match = /^data:([^;,]+)?(?:;[^,]*)?,(.*)$/is.exec(text);
+  if (!match) return null;
+  return {
+    mimeType: String(match[1] || "image/png").trim() || "image/png",
+    data: match[2] || ""
+  };
+}
+
+function attachmentDataUrl(attachment) {
+  if (!attachment) return "";
+  const url = String(attachment.url || attachment.previewUrl || "").trim();
+  if (/^(data:image\/|blob:|https?:\/\/)/i.test(url)) return url;
+  let data = String(attachment.data || attachment.base64 || "").trim();
+  if (data.startsWith("data:image/")) return data;
+  if (!data) return "";
+  data = stripDataUrl(data);
+  const mime = attachment.mimeType || attachment.type || "image/png";
+  return `data:${mime};base64,${data}`;
+}
+
+function normalizeImageAttachment(raw, index = 0) {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    return raw
+      ? {
+          id: attachmentId("img"),
+          kind: "image",
+          name: `image-${index + 1}`,
+          url: raw,
+          mimeType: "image/png",
+          type: "image/png"
+        }
+      : null;
+  }
+  let url = String(raw.url || raw.dataUrl || raw.previewUrl || raw.src || "").trim();
+  let data = String(raw.data || raw.base64 || "").trim();
+  let mimeType = String(raw.mimeType || raw.mime_type || raw.media_type || "").trim();
+  if (!mimeType && isImageMime(raw.type)) mimeType = String(raw.type);
+  if (url.startsWith("data:")) {
+    const parsed = parseDataUrl(url);
+    if (parsed) {
+      if (!mimeType) mimeType = parsed.mimeType;
+      if (!data) data = parsed.data;
+    }
+  }
+  if (!url && data) {
+    mimeType = mimeType || "image/png";
+    url = `data:${mimeType};base64,${stripDataUrl(data)}`;
+  }
+  if (!url) return null;
+  if (!mimeType) {
+    const parsed = parseDataUrl(url);
+    mimeType = parsed?.mimeType || "image/png";
+  }
+  return {
+    id: String(raw.id || attachmentId("img")),
+    kind: "image",
+    name: String(raw.name || raw.fileName || raw.filename || `image-${index + 1}`),
+    url,
+    data,
+    mimeType,
+    type: mimeType
+  };
+}
+
+function normalizePathAttachment(raw, index = 0) {
+  if (!raw) return null;
+  const path = String(raw.path || raw.filePath || raw.absolutePath || raw.name || "").trim();
+  if (!path) return null;
+  const kind = raw.kind === "folder" ? "folder" : "file";
+  return {
+    id: String(raw.id || attachmentId(kind === "folder" ? "f" : "p")),
+    kind,
+    name: String(raw.name || attachmentNameFromPath(path) || path),
+    path
+  };
+}
+
+function normalizeAttachment(raw, index = 0) {
+  if (!raw) return null;
+  if (typeof raw === "string") return normalizeImageAttachment(raw, index);
+  if (raw.kind === "folder" || raw.kind === "file") return normalizePathAttachment(raw, index);
+  if (raw.path && !raw.url && !raw.data) return normalizePathAttachment(raw, index);
+  return normalizeImageAttachment(raw, index);
+}
+
+function normalizeAttachments(rawAttachments = [], rawImages = []) {
+  const result = [];
+  const seen = new Set();
+  const push = (attachment) => {
+    if (!attachment) return;
+    const imageName = String(attachment.name || "");
+    const key = attachment.kind === "image"
+      ? (/^image-\d+$/i.test(imageName)
+          ? `image:${attachment.url || attachment.data || imageName}`
+          : `image:name:${imageName}`)
+      : `${attachment.kind}:${String(attachment.path || "").toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(attachment);
+  };
+  (Array.isArray(rawAttachments) ? rawAttachments : []).forEach((item, index) => push(normalizeAttachment(item, index)));
+  (Array.isArray(rawImages) ? rawImages : []).forEach((item, index) => push(normalizeImageAttachment(item, index)));
+  return result;
+}
+
+function isAttachmentPlaceholder(value) {
+  const text = String(value || "").trim();
+  return text === t("imageMessage") || text === "[图片]" || text === "[Image]" || text === "[image]";
+}
+
+function extractPathMentions(value) {
+  let text = String(value || "");
+  const attachments = [];
+  const add = (rawPath) => {
+    const path = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+    if (!path) return;
+    if (!attachments.some((item) => item.path.toLowerCase() === path.toLowerCase())) {
+      attachments.push({
+        id: attachmentId("p"),
+        kind: /[\\/]$/.test(String(rawPath || "")) ? "folder" : "file",
+        name: attachmentNameFromPath(path),
+        path
+      });
+    }
+  };
+  text = text.replace(/@"([^"\r\n]+)"/g, (_, path) => {
+    add(path);
+    return " ";
+  });
+  text = text.replace(/(^|[\s])@((?:[A-Za-z]:[\\/]|\\\\)[^\s"<>|?*]+)/g, (_, prefix, path) => {
+    add(path);
+    return prefix;
+  });
+  text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text, attachments };
+}
+
 function normalizeTools(input) {
   if (!Array.isArray(input)) return [];
   return input.map((tool, index) => {
@@ -883,20 +1112,37 @@ function normalizeTurn(raw = {}, index = 0) {
     ? raw.skills
     : Array.isArray(raw.selectedSkills) ? raw.selectedSkills : [];
   const extracted = extractInlineSkillBlocks(rawUser);
+  const pathExtraction = extractPathMentions(extracted.text);
+  const attachments = normalizeAttachments(raw.attachments, raw.images);
+  for (const attachment of pathExtraction.attachments) {
+    if (!attachments.some((item) => item.kind !== "image" && item.path.toLowerCase() === attachment.path.toLowerCase())) {
+      attachments.push(attachment);
+    }
+  }
+  const images = attachments
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ url: attachmentDataUrl(attachment), name: attachment.name }))
+    .filter((image) => image.url);
+  let rawAnchor = raw.anchor && !String(raw.anchor).includes("<skill ")
+    ? extractPathMentions(raw.anchor).text.trim()
+    : "";
+  if (isAttachmentPlaceholder(rawAnchor)) rawAnchor = "";
+  const anchorText = rawAnchor || pathExtraction.text || attachments[0]?.name || t("imageMessage");
   return {
     id: String(raw.id || `turn_${index + 1}`),
     entryId: raw.entryId || raw.entry_id || raw.userEntryId || raw.messageEntryId || "",
     assistantEntryId: raw.assistantEntryId || raw.assistant_entry_id || "",
-    anchor: raw.anchor && !String(raw.anchor).includes("<skill ") ? raw.anchor : (raw.title || `${t("task")} · ${String(extracted.text).slice(0, 32)}`),
+    anchor: rawAnchor || raw.title || `${t("task")} · ${String(anchorText).slice(0, 36)}`,
     duration: raw.duration || (raw.durationMs ? fmtDuration(raw.durationMs / 1000) : ""),
-    user: extracted.text,
+    user: pathExtraction.text,
     skills: [...new Set([...rawSkills, ...extracted.skills].map((skill) => String(skill || "").trim()).filter(Boolean))],
     thinking: raw.thinking || raw.reasoning || "",
     tools: normalizeTools(raw.tools || raw.toolCalls),
     reply,
     files: turnFiles,
     turnFilesResolved: Boolean(raw.turnFilesResolved) || turnFiles.length > 0,
-    images: Array.isArray(raw.images) ? raw.images : [],
+    attachments,
+    images,
     pending: Boolean(raw.pending)
   };
 }
@@ -915,7 +1161,7 @@ function normalizeConversation(raw = {}, index = 0) {
       const text = contentText(message.content ?? message.text ?? message.message);
       if (role === "user") {
         if (current) turns.push(current);
-        current = normalizeTurn({ user: text, reply: "", id: message.id }, turns.length);
+        current = normalizeTurn({ user: text, reply: "", id: message.id, images: contentImages(message.content) }, turns.length);
       } else if (role === "assistant") {
         if (!current) current = normalizeTurn({ user: "", reply: text, id: message.id }, turns.length);
         else current.reply = text;
@@ -1238,6 +1484,9 @@ function ensureState() {
   state.extFormOpen = Boolean(state.extFormOpen);
   state.skillFormOpen = Boolean(state.skillFormOpen);
   state.newModel = state.newModel || { api: "openai", nativeThink: true };
+  state.updateInfo = state.updateInfo && typeof state.updateInfo === "object" ? state.updateInfo : null;
+  state.updateChecking = Boolean(state.updateChecking);
+  state.updateDownloading = Boolean(state.updateDownloading);
 
   const legacyShortcuts = new Map((Array.isArray(state.shortcuts) ? state.shortcuts : []).map((item) => [item.id, item.keys]));
   const savedShortcuts = state._savedShortcutKeys || {};
@@ -1544,6 +1793,11 @@ async function bootstrap() {
       const activeHistory = activeConv();
       if (activeHistory?.sessionId) void loadSessionDetail(activeHistory);
       renderSettingsBadge();
+      if (state.autoUpdate !== false) {
+        setTimeout(() => {
+          if (state.backendOnline) void checkForUpdates({ silent: true });
+        }, 3000);
+      }
       return;
     } catch (error) {
       lastError = error;
@@ -1554,6 +1808,66 @@ async function bootstrap() {
   closeChatStream();
   showToast(t("backendUnavailable", { message: lastError?.message || String(lastError || "") }), "danger", 3200);
   renderSettingsBadge();
+}
+
+async function checkForUpdates(options = {}) {
+  if (!state.backendOnline) {
+    if (!options.silent) showToast(t("backendUnavailable", { message: "offline" }), "danger", 2600);
+    return null;
+  }
+  if (state.updateChecking) return state.updateInfo;
+  state.updateChecking = true;
+  if (state.activeSettingTab === "updates") renderSettingsPane();
+  try {
+    const data = await API.request("/api/update/check", { timeout: 15000 });
+    state.updateInfo = data && typeof data === "object" ? data : null;
+    renderSettingsBadge();
+    if (state.activeSettingTab === "updates") renderSettingsPane();
+    if (!options.silent) {
+      if (state.updateInfo?.updateAvailable) {
+        showToast(t("updateAvailable", { version: state.updateInfo.latestVersion || "" }), "info", 2600);
+      } else {
+        showToast(t("latestVersion"), "success", 1800);
+      }
+    }
+    return state.updateInfo;
+  } catch (error) {
+    if (!options.silent) {
+      showToast(t("updateFailed", { message: error?.message || String(error) }), "danger", 3200);
+    }
+    return null;
+  } finally {
+    state.updateChecking = false;
+    if (state.activeSettingTab === "updates") renderSettingsPane();
+  }
+}
+
+async function downloadAndInstallUpdate() {
+  if (!state.updateInfo?.updateAvailable || state.updateDownloading) return;
+  state.updateDownloading = true;
+  if (state.activeSettingTab === "updates") renderSettingsPane();
+  try {
+    const download = await API.request("/api/update/download", {
+      method: "POST",
+      timeout: 180000,
+      body: {}
+    });
+    if (!download?.path) throw new Error("download response did not include a path");
+    await API.request("/api/update/install", {
+      method: "POST",
+      timeout: 30000,
+      body: { path: download.path }
+    });
+    showToast(t("updateRestarting"), "success", 4000);
+    setTimeout(() => {
+      API.request("/api/window/close", { method: "POST", body: {}, timeout: 2000 }).catch(() => {});
+    }, 1500);
+  } catch (error) {
+    showToast(t("updateInstallFailed", { message: error?.message || String(error) }), "danger", 3600);
+  } finally {
+    state.updateDownloading = false;
+    if (state.activeSettingTab === "updates") renderSettingsPane();
+  }
 }
 
 async function loadSessionsWhenReady(maxAttempts = 40) {
@@ -1680,6 +1994,10 @@ function renderSettingsBadge() {
   if (!badge) return;
   badge.textContent = state.backendOnline ? t("apiBadge") : t("localBadge");
   badge.title = state.backendOnline ? "Go API" : "state.js";
+  const updatesTab = document.querySelector('[data-stab="updates"]');
+  if (updatesTab) updatesTab.classList.toggle("update-available", Boolean(state.updateInfo?.updateAvailable));
+  const settingsButton = $("btnOpenSettings");
+  if (settingsButton) settingsButton.classList.toggle("update-available", Boolean(state.updateInfo?.updateAvailable));
 }
 
 function renderAll() {
@@ -1962,21 +2280,92 @@ function renderMarkdown(markdown) {
   return html;
 }
 
+function attachmentIconSvg(kind) {
+  if (kind === "folder") {
+    return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+  }
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`;
+}
+
+function messageAttachments(turn) {
+  const attachments = normalizeAttachments(turn?.attachments, turn?.images);
+  const parsed = extractPathMentions(turn?.user || "");
+  for (const attachment of parsed.attachments) {
+    if (!attachments.some((item) => item.kind !== "image" && item.path.toLowerCase() === attachment.path.toLowerCase())) {
+      attachments.push(attachment);
+    }
+  }
+  return attachments.filter((attachment) => attachment.kind === "image" || attachment.path);
+}
+
 function renderUserContent(turn) {
   const skills = Array.isArray(turn.skills)
     ? turn.skills.map((skill) => String(skill || "").trim()).filter(Boolean)
     : [];
+  const attachments = messageAttachments(turn);
+  const images = attachments.filter((attachment) => attachment.kind === "image");
+  const files = attachments.filter((attachment) => attachment.kind === "file" || attachment.kind === "folder");
+  const rawText = extractPathMentions(turn.user || "").text;
+  const text = attachments.length
+    ? (isAttachmentPlaceholder(rawText) || rawText === attachments[0]?.name ? "" : rawText)
+    : rawText;
   let html = skills.length
     ? `<div class="msg-skills">${skills.map((skill) => `<span class="msg-skill-chip">✦ ${escapeHtml(skill)}</span>`).join("")}</div>`
     : "";
-  html += escapeHtml(turn.user || "").replace(/\n/g, "<br>");
-  if (Array.isArray(turn.images) && turn.images.length) {
-    html += `<div class="msg-images">${turn.images.map((image) => {
-      const url = typeof image === "string" ? image : image.url || "";
-      return url ? `<img src="${escapeAttr(url)}" alt="" />` : "";
+  if (images.length) {
+    html += `<div class="msg-images">${images.map((image, index) => {
+      const url = attachmentDataUrl(image);
+      if (!url) return "";
+      return `<button class="msg-image-btn" type="button" data-image-index="${index}" data-full-src="${escapeAttr(url)}" aria-label="${escapeAttr(image.name || t("imageMessage"))}"><img src="${escapeAttr(url)}" alt="${escapeAttr(image.name || "")}" loading="lazy" /></button>`;
     }).join("")}</div>`;
   }
+  if (files.length) {
+    html += `<div class="msg-attachments">${files.map((attachment) => {
+      const path = String(attachment.path || "");
+      return `<button class="msg-attachment-chip ${attachment.kind === "folder" ? "is-folder" : "is-file"}" type="button" data-path="${escapeAttr(path)}" title="${escapeAttr(path || attachment.name)}">${attachmentIconSvg(attachment.kind)}<span class="msg-attachment-name">${escapeHtml(attachment.name || attachmentNameFromPath(path))}</span></button>`;
+    }).join("")}</div>`;
+  }
+  if (text.trim()) {
+    html += `<div class="msg-user-text">${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
+  } else if (!attachments.length && isAttachmentPlaceholder(rawText)) {
+    html += `<div class="msg-user-text msg-user-placeholder">${escapeHtml(rawText)}</div>`;
+  }
   return html;
+}
+
+function openImageLightbox(url) {
+  if (!url) return;
+  let overlay = document.getElementById("imageLightbox");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "imageLightbox";
+    overlay.className = "image-lightbox";
+    overlay.hidden = true;
+    overlay.addEventListener("click", () => {
+      overlay.hidden = true;
+      document.body.classList.remove("image-lightbox-open");
+    });
+    document.body.appendChild(overlay);
+  }
+  overlay.innerHTML = `<img src="${escapeAttr(url)}" alt="" />`;
+  overlay.hidden = false;
+  document.body.classList.add("image-lightbox-open");
+}
+
+function bindUserAttachmentActions(section) {
+  section.querySelectorAll(".msg-image-btn").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      openImageLightbox(button.dataset.fullSrc || button.querySelector("img")?.src || "");
+    };
+  });
+  section.querySelectorAll(".msg-attachment-chip[data-path]").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      const path = button.dataset.path || "";
+      if (path) void runFileLocationAction("reveal", path);
+    };
+  });
 }
 
 function filesSummaryHtml(files, turnId = "") {
@@ -2185,11 +2574,25 @@ function extractPathAtPoint(clientX, clientY, scopeEl) {
   return candidates[0] || "";
 }
 
+function canShowTurnActions(conversation, turn) {
+  if (!conversation || !turn) return false;
+  if (conversation.running || conversation.pending) return false;
+  if (turn.pending || turn.diffSettledPending) return false;
+  if (activeRuns.get(conversation.id)) return false;
+  if ((turn.tools || []).some((tool) => tool.running)) return false;
+  return true;
+}
+
 function renderMessages() {
   const inner = $("messagesInner");
   const dots = $("nodeDots");
   const conversation = activeConv();
   if (!inner || !dots || !conversation) return;
+  const lastRenderConvId = state.__lastRenderedMessagesConvId;
+  const lastRenderTurnCount = state.__lastRenderedTurnCount || 0;
+  const animateNewTurn = lastRenderConvId === conversation.id && conversation.turns.length > lastRenderTurnCount;
+  state.__lastRenderedMessagesConvId = conversation.id;
+  state.__lastRenderedTurnCount = conversation.turns.length;
   inner.innerHTML = "";
   dots.innerHTML = "";
 
@@ -2227,7 +2630,8 @@ function renderMessages() {
     dot.className = `node-dot${index === totalTurns - 1 ? " active" : ""}`;
     dot.onmouseenter = () => {
       const rect = dot.getBoundingClientRect();
-      const userText = String(turn.user || turn.anchor || "").replace(/\s+/g, " ").trim();
+      const attachmentSummary = messageAttachments(turn).map((attachment) => attachment.name).filter(Boolean).join(" · ");
+      const userText = String(turn.user || attachmentSummary || turn.anchor || "").replace(/\s+/g, " ").trim();
       const replyPlain = String(turn.reply || "").replace(/[#*`>_~[\]()]/g, " ").replace(/\s+/g, " ").trim();
       const counter = state.language === "en" ? `${index + 1} of ${totalTurns}` : `${index + 1} / ${totalTurns}`;
       const timeText = turn.time || turn.timestampLabel || turn.duration || "";
@@ -2257,6 +2661,8 @@ function renderMessages() {
     const section = document.createElement("section");
     section.id = `turn-${turn.id}`;
     section.className = "turn-block";
+    if (animateNewTurn && index === conversation.turns.length - 1) section.classList.add("turn-enter");
+    if (turn.queuedMessage && turn.pending) section.classList.add("turn-queued-message");
     const files = normalizeFiles(turn.files || []);
     const thinking = turn.thinking || "";
     const tools = normalizeTools(turn.tools || []);
@@ -2272,7 +2678,7 @@ function renderMessages() {
     const reply = turn.pending && !turn.reply ? `<p style="color:var(--muted)">${t("running")}</p>` : renderMarkdown(turn.reply || "");
     section.innerHTML = `
       <div class="turn-anchor">
-        <span class="turn-anchor-title">${escapeHtml(turn.anchor || t("taskAnchor", { title: String(turn.user || "").slice(0, 32) }))}</span>
+        <span class="turn-anchor-title">${escapeHtml(turn.anchor || t("taskAnchor", { title: String(turn.user || messageAttachments(turn)[0]?.name || t("imageMessage")).slice(0, 36) }))}</span>
         <span class="turn-duration">${escapeHtml(turn.duration || "")}</span>
       </div>
       <div class="msg-user">${renderUserContent(turn)}</div>
@@ -2288,7 +2694,7 @@ function renderMessages() {
           </div>` : ""}
         <div class="msg-text">${reply}</div>
         ${filesSummaryHtml(files, turn.id)}
-        <div class="msg-actions" style="margin-top:4px">
+        <div class="msg-actions" style="margin-top:4px"${canShowTurnActions(conversation, turn) ? "" : " hidden"}>
           <button class="msg-act-btn" type="button" data-mact="copy" data-tt-key="copyReply">
             <svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
@@ -2324,6 +2730,7 @@ function renderMessages() {
       };
     });
     bindFilesChangedCard(section, turn, conversation);
+    bindUserAttachmentActions(section);
     section.addEventListener("contextmenu", (event) => {
       if (event.target.closest(".files-changed-card, a[href^='http://'], a[href^='https://']")) return;
       const filePath = extractPathAtPoint(event.clientX, event.clientY, event.target);
@@ -2332,18 +2739,18 @@ function renderMessages() {
       event.stopPropagation();
       openFileContextMenu(filePath, event.clientX, event.clientY, conversation);
     });
-    section.querySelector('[data-mact="copy"]').onclick = async () => {
+    section.querySelector('[data-mact="copy"]')?.addEventListener("click", async () => {
       await copyText(turn.reply || "");
       showToast(t("copied"), "success", 1400);
-    };
-    section.querySelector('[data-mact="quote"]').onclick = () => {
+    });
+    section.querySelector('[data-mact="quote"]')?.addEventListener("click", () => {
       const input = $("composerInput");
       const firstLine = String(turn.reply || "").split("\n").find(Boolean) || "";
       input.value = `> ${firstLine.replace(/^#+\s*/, "")}\n\n${input.value}`;
       input.focus();
       showToast(t("quoted"), "info", 1400);
-    };
-    section.querySelector('[data-mact="fork"]').onclick = () => forkConversation(conversation, index);
+    });
+    section.querySelector('[data-mact="fork"]')?.addEventListener("click", () => forkConversation(conversation, index));
     inner.appendChild(section);
   });
   refreshTooltips(inner);
@@ -2461,21 +2868,36 @@ function openReview(conversation, files, path, turnId = null, turnUser = "") {
 /* Rendering: queue, composer popovers                                        */
 /* -------------------------------------------------------------------------- */
 
+function queueItemLabel(item) {
+  const text = String(item?.text || "").trim();
+  if (text) return text;
+  const attachments = Array.isArray(item?.attachments) ? item.attachments : [];
+  const fileNames = attachments
+    .filter((attachment) => attachment?.kind === "file" || attachment?.kind === "folder")
+    .map((attachment) => String(attachment?.name || "").trim())
+    .filter(Boolean);
+  if (fileNames.length) return fileNames.join(" · ");
+  const imageCount = attachments.filter((attachment) => isImageAttachment(attachment)).length;
+  if (imageCount > 1) return `${t("imageMessage")} ×${imageCount}`;
+  return t("imageMessage");
+}
+
 function renderQueue() {
   const bar = $("queueBar");
   const conversation = activeConv();
   if (!bar || !conversation) return;
   const items = state.queue
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => item.conversationId === conversation.id);
+    .filter(({ item }) => item.conversationId === conversation.id && (item.kind || "followUp") !== "steer");
   bar.hidden = items.length === 0;
   bar.innerHTML = "";
   items.forEach(({ item, index }, displayIndex) => {
     const row = document.createElement("div");
     row.className = "queue-item";
+    const badge = t("queuedBadge", { number: displayIndex + 1 });
     row.innerHTML = `
-      <span class="queue-badge">${t("queuedBadge", { number: displayIndex + 1 })}</span>
-      <span class="queue-text">${(item.skills || []).length ? `<span style="color:var(--accent)">${(item.skills || []).map((s) => `✦ ${escapeHtml(s)}`).join(" ")}</span> ` : ""}${escapeHtml(item.text)}</span>
+      <span class="queue-badge">${badge}</span>
+      <span class="queue-text">${(item.skills || []).length ? `<span style="color:var(--accent)">${(item.skills || []).map((s) => `✦ ${escapeHtml(s)}`).join(" ")}</span> ` : ""}${escapeHtml(queueItemLabel(item))}</span>
       <span class="queue-actions">
         <button class="queue-btn steer" type="button" data-qact="steer" data-tt-key="queueSteer">${t("queueSteer")}</button>
         <button class="queue-btn" type="button" data-qact="edit" data-tt-key="queueEdit">${t("queueEdit")}</button>
@@ -2485,49 +2907,158 @@ function renderQueue() {
         </span>
         <button class="queue-btn" type="button" data-qact="delete" data-tt-key="queueDelete">${t("queueDelete")}</button>
       </span>`;
-    row.querySelector('[data-qact="steer"]').onclick = () => steerQueueItem(index, item.id);
-    row.querySelector('[data-qact="edit"]').onclick = () => {
-      const [item] = state.queue.splice(index, 1);
-      $("composerInput").value = item.text;
-      state.selectedSkills = Array.isArray(item.skills) ? [...item.skills] : [];
-      renderSkills();
-      $("composerInput").focus();
-      renderQueue();
-    };
-    row.querySelector('[data-qact="up"]').onclick = () => moveQueueItem(index, -1);
-    row.querySelector('[data-qact="down"]').onclick = () => moveQueueItem(index, 1);
-    row.querySelector('[data-qact="delete"]').onclick = () => {
-      state.queue.splice(index, 1);
-      renderQueue();
-    };
+    row.querySelector('[data-qact="steer"]')?.addEventListener("click", () => void steerQueueItem(item.id));
+    row.querySelector('[data-qact="edit"]').onclick = () => void editQueueItem(item.id);
+    row.querySelector('[data-qact="up"]').onclick = () => void moveQueueItem(item.id, -1);
+    row.querySelector('[data-qact="down"]').onclick = () => void moveQueueItem(item.id, 1);
+    row.querySelector('[data-qact="delete"]').onclick = () => void deleteQueueItem(item.id);
     bar.appendChild(row);
   });
   refreshTooltips(bar);
 }
 
-function moveQueueItem(index, delta) {
-  const item = state.queue[index];
-  if (!item) return;
-  const siblings = state.queue
-    .map((entry, entryIndex) => ({ entry, entryIndex }))
-    .filter(({ entry }) => entry.conversationId === item.conversationId);
-  const position = siblings.findIndex(({ entryIndex }) => entryIndex === index);
-  const target = siblings[position + delta];
-  if (!target) return;
-  state.queue[index] = target.entry;
-  state.queue[target.entryIndex] = item;
+function queuedItemsFor(conversation) {
+  if (!conversation) return [];
+  return state.queue.filter((item) => item.conversationId === conversation.id);
+}
+
+function replaceConversationQueue(conversation, items) {
+  state.queue = state.queue.filter((item) => item.conversationId !== conversation.id).concat(items);
   renderQueue();
 }
 
-async function steerQueueItem(index, expectedId) {
-  let item = expectedId ? state.queue.find((entry) => entry.id === expectedId) : state.queue[index];
-  if (!item) item = state.queue[index];
+async function clearBackendQueue(conversation) {
+  if (!state.backendOnline || !conversation) return { steering: [], followUp: [] };
+  return API.request("/api/chat/queue/clear", {
+    method: "POST",
+    timeout: 15000,
+    body: {
+      sessionId: conversation.sessionId || "",
+      sessionPath: conversation.sessionPath || ""
+    }
+  });
+}
+
+async function submitQueuedItem(conversation, item, behavior) {
+  const skills = Array.isArray(item.skills) ? item.skills : [];
+  const payloadText = item.payloadText || withSkillCommands(item.text, skills);
+  const submissionId = item.submissionId || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  rememberChatSubmission(conversation, {
+    submissionId,
+    kind: behavior,
+    text: payloadText,
+    attachments: item.attachments || [],
+    skills
+  });
+  const response = await API.request("/api/chat/send", {
+    method: "POST",
+    timeout: 30000,
+    body: buildChatPayload(conversation, payloadText, item.attachments || [], {
+      streamingBehavior: behavior,
+      submissionId,
+      skills: [...skills]
+    })
+  });
+  syncConversationSession(conversation, response);
+  return response;
+}
+
+async function rewriteBackendQueue(conversation, nextItems, preferred = null) {
+  if (!state.backendOnline || !conversation) return;
+  conversation.queueRewriteDepth = (conversation.queueRewriteDepth || 0) + 1;
+  try {
+    const cleared = await clearBackendQueue(conversation);
+    const baseline = {
+      steering: Array.isArray(cleared?.steering) ? [...cleared.steering] : [],
+      followUp: Array.isArray(cleared?.followUp) ? [...cleared.followUp] : []
+    };
+    const remainingSteering = baseline.steering.slice();
+    const remainingFollowUp = baseline.followUp.slice();
+    const takeMatch = (pool, item) => {
+      const index = pool.findIndex((text) => queueTextMatches(item, text));
+      if (index >= 0) return pool.splice(index, 1)[0];
+      return item.payloadText || item.text;
+    };
+    for (const queued of nextItems) {
+      if (preferred && queued.id === preferred.id) continue;
+      const behavior = queued.kind === "steer" ? "steer" : "followUp";
+      if (!preferred) {
+        const matchedText = takeMatch(behavior === "steer" ? remainingSteering : remainingFollowUp, queued);
+        queued.piText = matchedText;
+      }
+      await submitQueuedItem(conversation, queued, behavior);
+    }
+    if (preferred) await submitQueuedItem(conversation, preferred, "steer");
+  } finally {
+    conversation.queueRewriteDepth = Math.max(0, (conversation.queueRewriteDepth || 1) - 1);
+    renderQueue();
+  }
+}
+
+async function deleteQueueItem(itemId) {
+  const item = state.queue.find((entry) => entry.id === itemId);
   if (!item) return;
-  const itemIndex = state.queue.indexOf(item);
-  const conversation = state.conversations.find((entry) => entry.id === item.conversationId) || activeConv();
-  state.queue.splice(itemIndex, 1);
-  renderQueue();
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const next = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
+  replaceConversationQueue(conversation, next);
+  if (!state.backendOnline || !conversation.running) return;
+  try {
+    await rewriteBackendQueue(conversation, next);
+  } catch (error) {
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function editQueueItem(itemId) {
+  const item = state.queue.find((entry) => entry.id === itemId);
+  if (!item) return;
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const next = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
+  replaceConversationQueue(conversation, next);
+  $("composerInput").value = item.text;
+  state.attachments = Array.isArray(item.attachments) ? [...item.attachments] : [];
+  state.selectedSkills = Array.isArray(item.skills) ? [...item.skills] : [];
+  renderAttachments();
+  renderSkills();
+  $("composerInput").focus();
+  if (!state.backendOnline || !conversation.running) return;
+  try {
+    await rewriteBackendQueue(conversation, next);
+  } catch (error) {
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function moveQueueItem(itemId, delta) {
+  const item = state.queue.find((entry) => entry.id === itemId);
+  if (!item) return;
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const items = queuedItemsFor(conversation);
+  const position = items.findIndex((entry) => entry.id === itemId);
+  const target = items[position + delta];
+  if (position < 0 || !target) return;
+  items[position] = target;
+  items[position + delta] = item;
+  replaceConversationQueue(conversation, items);
+  if (!state.backendOnline || !conversation.running) return;
+  try {
+    await rewriteBackendQueue(conversation, items);
+  } catch (error) {
+    showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+  }
+}
+
+async function steerQueueItem(itemId) {
+  const item = state.queue.find((entry) => entry.id === itemId);
+  if (!item) return;
+  const conversation = state.conversations.find((entry) => entry.id === item.conversationId);
+  if (!conversation) return;
+  const others = queuedItemsFor(conversation).filter((entry) => entry.id !== itemId);
   if (!state.backendOnline) {
+    replaceConversationQueue(conversation, others);
     if (conversation.running) {
       conversation.runToken = (conversation.runToken || 0) + 1;
       conversation.running = false;
@@ -2542,25 +3073,20 @@ async function steerQueueItem(index, expectedId) {
     showToast(t("steered"), "success", 1400);
     return;
   }
+  if (!conversation.running) {
+    replaceConversationQueue(conversation, others);
+    dispatchTurn(conversation, item.text, item.attachments || [], item.skills || []);
+    showToast(t("steered"), "success", 1400);
+    return;
+  }
+  replaceConversationQueue(conversation, others);
   rememberSteeredMessage(conversation, item.text);
   try {
-    await captureAndStoreQueuedBaseline(conversation);
-    const response = await API.request("/api/chat/steer", {
-      method: "POST",
-      timeout: 30000,
-      body: buildChatPayload(conversation, withSkillCommands(item.text, item.skills || []), item.attachments || [], {
-        streamingBehavior: "steer",
-        skills: [...(item.skills || [])]
-      })
-    });
-    syncConversationSession(conversation, response);
+    await rewriteBackendQueue(conversation, others, item);
     showToast(t("steered"), "success", 1400);
   } catch (error) {
     forgetSteeredMessage(conversation, item.text);
-    if (!state.queue.some((entry) => entry.id === item.id)) {
-      state.queue.splice(Math.min(itemIndex, state.queue.length), 0, item);
-    }
-    renderQueue();
+    replaceConversationQueue(conversation, queuedItemsFor(conversation).concat(item));
     showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
   }
 }
@@ -3967,16 +4493,35 @@ function renderSettingsPane() {
       renderSettingsPane();
     }));
   } else if (state.activeSettingTab === "updates") {
+    const info = state.updateInfo;
+    const available = Boolean(info?.updateAvailable);
+    const notes = String(info?.body || "").trim();
+    const shortNotes = notes.length > 400 ? `${notes.slice(0, 400)}…` : notes;
+    const published = info?.publishedAt
+      ? new Date(info.publishedAt).toLocaleDateString(state.language === "en" ? "en-US" : "zh-CN")
+      : "";
     pane.innerHTML = `
       <div class="setting-row">
         <div><div style="font-weight:500">${t("currentVersion")}</div><div class="setting-desc" style="font-family:var(--mono)">Pi Desktop v${escapeHtml(state.version || "0.1.0")}</div></div>
-        <button id="btnCheckUpdates" class="primary-btn" type="button">${t("checkUpdates")}</button>
+        <button id="btnCheckUpdates" class="primary-btn" type="button"${state.updateChecking ? " disabled" : ""}>${escapeHtml(state.updateChecking ? t("checkingForUpdates") : t("checkUpdates"))}</button>
       </div>
+      ${available ? `
+        <div class="update-card">
+          <div class="update-card-head">
+            <div>
+              <div class="update-card-title">${escapeHtml(t("updateAvailable", { version: info.latestVersion || "" }))}</div>
+              ${published ? `<div class="setting-desc">${escapeHtml(t("publishedAt"))} · ${escapeHtml(published)}</div>` : ""}
+            </div>
+            <button id="btnInstallUpdate" class="primary-btn" type="button"${state.updateDownloading ? " disabled" : ""}>${escapeHtml(state.updateDownloading ? t("downloadingUpdate") : t("downloadUpdate"))}</button>
+          </div>
+          ${shortNotes ? `<div class="update-notes"><div class="setting-desc" style="margin-bottom:4px">${escapeHtml(t("releaseNotes"))}</div><pre>${escapeHtml(shortNotes)}</pre></div>` : ""}
+        </div>` : ""}
       <div class="setting-row">
         <div><div style="font-weight:500">${t("autoUpdate")}</div><div class="setting-desc">${t("autoUpdateDesc")}</div></div>
         <span id="slotAutoUpdate"></span>
       </div>`;
-    $("btnCheckUpdates").onclick = () => showToast(t("latestVersion"), "success", 1800);
+    $("btnCheckUpdates").onclick = () => { if (!state.updateChecking) void checkForUpdates(); };
+    $("btnInstallUpdate")?.addEventListener("click", () => { void downloadAndInstallUpdate(); });
     $("slotAutoUpdate").appendChild(createSwitch(state.autoUpdate, (value) => {
       state.autoUpdate = value;
       scheduleSettingsSave();
@@ -4208,7 +4753,7 @@ function selectConversation(id) {
   const files = collectConvFiles(conversation);
   if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
   renderAll();
-  if (conversation.running) setRunningUI(true);
+  if (conversation.running || activeRuns.get(conversation.id)) setRunningUI(true);
   else setRunningUI(false);
   void loadSessionDetail(conversation);
 }
@@ -4229,6 +4774,15 @@ function openProject(project) {
 }
 
 function newChat(projectId = null) {
+  const composer = $("composerInput");
+  if (composer) {
+    composer.value = "";
+    composer.style.height = "";
+  }
+  state.attachments = [];
+  state.selectedSkills = [];
+  renderAttachments();
+  renderSkills();
   const targetProjectId = projectId || state.activeProjectId || state.projects?.[0]?.id || null;
   const project = state.projects.find((item) => item.id === targetProjectId) || null;
   if (project) state.activeProjectId = project.id;
@@ -4245,6 +4799,7 @@ function newChat(projectId = null) {
   state.rightTab = "files";
   state.activeFilePath = null;
   renderAll();
+  setRunningUI(false);
   $("composerInput").focus();
 }
 
@@ -4345,7 +4900,7 @@ async function forkConversation(conversation, turnIndex = null) {
     ? conversation.turns[turnIndex]
     : conversation.turns[conversation.turns.length - 1];
   const entryId = targetTurn?.entryId
-    || (activeRun?.conversationId === conversation.id ? activeRun.entryId : "")
+    || (activeRuns.get(conversation.id)?.entryId || "")
     || conversation.lastEntryId;
   if (!entryId) {
     showToast(t("forkEntryMissing"), "danger", 2600);
@@ -4554,7 +5109,7 @@ const ICON_STOP = `<svg width="16" height="16" viewBox="0 0 24 24"><rect x="6.5"
 const ICON_MAX = `<svg class="icon" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>`;
 const ICON_RESTORE = `<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="7" width="12" height="12" rx="1.5"/><path d="M8 7V5a1.5 1.5 0 0 1 1.5-1.5H18a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 18 15h-2"/></svg>`;
 
-let activeRun = null;
+const activeRuns = new Map();
 const sessionDetailRequests = new Map();
 let chatEventSource = null;
 let chatStreamPromise = null;
@@ -4569,9 +5124,28 @@ function setRunningUI(running) {
   state.isRunning = running;
   const button = $("btnSend");
   if (!button) return;
-  button.classList.toggle("running", Boolean(running));
-  button.innerHTML = running ? ICON_STOP : ICON_SEND;
-  button.dataset.ttKey = running ? "stop" : "send";
+  const hasDraft = Boolean(($("composerInput")?.value || "").trim()) || (state.attachments || []).length > 0;
+  const showStop = Boolean(running) && !hasDraft;
+  button.classList.toggle("running", showStop);
+  button.innerHTML = showStop ? ICON_STOP : ICON_SEND;
+  button.dataset.ttKey = showStop ? "stop" : running ? "steer" : "send";
+  const queueButton = $("btnQueueFollowUp");
+  if (queueButton) {
+    queueButton.hidden = !running || !hasDraft;
+    queueButton.textContent = t("queueSend");
+    queueButton.dataset.ttKey = "queueSend";
+  }
+  const input = $("composerInput");
+  if (input) {
+    input.placeholder = running
+      ? hasDraft ? t("steerPlaceholder") : t("followUpPlaceholder")
+      : t("placeholder");
+  }
+  const hint = $("composerModeHint");
+  if (hint) {
+    hint.hidden = !running || !hasDraft;
+    hint.innerHTML = `<span class="mode-steer">${escapeHtml(t("steerHint"))}</span><span class="mode-queue">${escapeHtml(t("queueHint"))}</span>`;
+  }
   refreshTooltips(button.parentElement || document);
 }
 
@@ -4682,11 +5256,17 @@ async function ensureChatStream() {
   return connectChatStream();
 }
 
+function runTargetFor(conversation) {
+  if (!conversation) return null;
+  const run = activeRuns.get(conversation.id);
+  if (!run) return null;
+  const turn = (conversation.turns || []).find((item) => item.id === run.turnId);
+  return turn ? { conversation, turn, run } : null;
+}
+
 function activeRunTarget() {
-  if (!activeRun) return null;
-  const conversation = state.conversations.find((item) => item.id === activeRun.conversationId);
-  const turn = conversation?.turns.find((item) => item.id === activeRun.turnId);
-  return conversation && turn ? { conversation, turn } : null;
+  const conversation = state.conversations.find((item) => item.id === state.activeConvId);
+  return runTargetFor(conversation);
 }
 
 let userPinnedBottom = true;
@@ -4717,25 +5297,25 @@ function syncConversationSession(conversation, payload = {}) {
   if (payload.projectPath) conversation.projectPath = String(payload.projectPath);
   if (conversation.titlePending && conversation.sessionId && !conversation.titleSummarized && !conversation.titleChangedManually) {
     conversation.titlePending = false;
-    void requestSessionSummary(conversation);
+    void requestSessionSummary(conversation, { final: Boolean(conversation.titleFinalPending) });
   }
 }
 
 function syncBridgeStatus(status = {}, allowIdleFinalize = false) {
-  const conversation = activeRunTarget()?.conversation
-    || state.conversations.find((item) =>
+  const conversation = state.conversations.find((item) =>
       (status.sessionId && (item.sessionId === status.sessionId || item.id === status.sessionId))
       || (status.sessionPath && item.sessionPath && item.sessionPath === status.sessionPath)
-    );
+    ) || state.conversations.find((item) => item.id === state.activeConvId);
   if (!conversation) return;
   syncConversationSession(conversation, status);
-  if (status.running && !activeRun) {
+  const run = activeRuns.get(conversation.id);
+  if (status.running && !run) {
     conversation.running = true;
     renderSidebar();
     if (conversation.id === state.activeConvId) setRunningUI(true);
   }
-  if (allowIdleFinalize && status.running === false && activeRun) {
-    const target = activeRunTarget();
+  if (allowIdleFinalize && status.running === false && run) {
+    const target = runTargetFor(conversation);
     if (target) finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(status.aborted) });
   }
 }
@@ -4765,17 +5345,53 @@ function currentThinkingLevel() {
 }
 
 function attachmentImages(attachments = []) {
-  return attachments.map((attachment) => {
+  return (attachments || [])
+    .filter((attachment) => isImageAttachment(attachment))
+    .map((attachment) => {
+      let data = String(attachment.data || attachment.base64 || "");
+      if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = attachment.url;
+      return {
+        type: "image",
+        data: stripDataUrl(data),
+        mimeType: attachment.mimeType || attachment.type || imageMimeForPath(attachment.name) || "image/png"
+      };
+    })
+    .filter((image) => image.data);
+}
+
+function readBlobAsDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error || new Error("FileReader failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function ensureAttachmentData(attachments = []) {
+  await Promise.all((attachments || []).filter((attachment) => isImageAttachment(attachment)).map(async (attachment) => {
+    if (attachment.ready) {
+      try { await attachment.ready; } catch { /* fall through to the blob fallback */ }
+    }
     let data = String(attachment.data || attachment.base64 || "");
-    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = attachment.url;
-    const comma = data.indexOf(",");
-    if (comma >= 0) data = data.slice(comma + 1);
-    return {
-      type: "image",
-      data,
-      mimeType: attachment.mimeType || attachment.type || "image/png"
-    };
-  }).filter((image) => image.data);
+    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("data:")) data = parseDataUrl(attachment.url)?.data || "";
+    if (!data && typeof attachment.url === "string" && attachment.url.startsWith("blob:")) {
+      try {
+        const blob = await fetch(attachment.url).then((response) => response.blob());
+        const dataUrl = await readBlobAsDataUrl(blob);
+        const parsed = parseDataUrl(dataUrl);
+        if (parsed) {
+          data = parsed.data;
+          attachment.mimeType = attachment.mimeType || parsed.mimeType;
+          attachment.type = attachment.type || parsed.mimeType;
+        }
+      } catch {
+        // The send path reports the missing image through its normal error state.
+      }
+    }
+    attachment.data = stripDataUrl(data);
+  }));
+  return attachments;
 }
 
 function canonicalSkillCommandName(skillId) {
@@ -4902,46 +5518,46 @@ function mergeTurnTools(turn, incoming = []) {
   }
 }
 
-function applyAssistantMessage(turn, message) {
+function applyAssistantMessage(turn, message, run = null) {
   if (!turn || !message || message.role !== "assistant") return;
   const finalReply = contentText(message.content);
   const finalThinking = extractMessageThinking(message);
-  if (activeRun) {
+  if (run) {
     if (finalReply) {
-      activeRun.messageText = finalReply;
-      turn.reply = `${activeRun.replyPrefix || ""}${finalReply}`;
-    } else if (activeRun.messageText) {
-      turn.reply = `${activeRun.replyPrefix || ""}${activeRun.messageText}`;
+      run.messageText = finalReply;
+      turn.reply = `${run.replyPrefix || ""}${finalReply}`;
+    } else if (run.messageText) {
+      turn.reply = `${run.replyPrefix || ""}${run.messageText}`;
     }
     if (finalThinking) {
-      activeRun.thinkingText = finalThinking;
-      turn.thinking = `${activeRun.thinkingPrefix || ""}${finalThinking}`;
-    } else if (activeRun.thinkingText) {
-      turn.thinking = `${activeRun.thinkingPrefix || ""}${activeRun.thinkingText}`;
+      run.thinkingText = finalThinking;
+      turn.thinking = `${run.thinkingPrefix || ""}${finalThinking}`;
+    } else if (run.thinkingText) {
+      turn.thinking = `${run.thinkingPrefix || ""}${run.thinkingText}`;
     }
-    activeRun.replyPrefix = String(turn.reply || "");
-    activeRun.messageText = "";
-    activeRun.thinkingPrefix = String(turn.thinking || "");
-    activeRun.thinkingText = "";
-    activeRun.segmentChars = 0;
+    run.replyPrefix = String(turn.reply || "");
+    run.messageText = "";
+    run.thinkingPrefix = String(turn.thinking || "");
+    run.thinkingText = "";
+    run.segmentChars = 0;
   } else if (finalReply) {
     turn.reply = String(turn.reply || "") + finalReply;
   } else if (finalThinking) {
     turn.thinking = String(turn.thinking || "") + finalThinking;
   }
   mergeTurnTools(turn, extractMessageTools(message));
-  applyUsageMetrics(activeRunTarget()?.conversation || activeConv(), message.usage, { streaming: true });
-  if (activeRun && message.usage && typeof message.usage === "object") {
+  applyUsageMetrics(run ? state.conversations.find((item) => item.id === run.conversationId) : activeConv(), message.usage, { streaming: true });
+  if (run && message.usage && typeof message.usage === "object") {
     const usage = message.usage.usage && typeof message.usage.usage === "object" ? message.usage.usage : message.usage;
     const output = finiteNumber(usage.output, usage.outputTokens, usage.output_tokens);
     if (output != null && output > 0) {
-      activeRun.completedOutputTokens = (Number(activeRun.completedOutputTokens) || 0) + output;
-      activeRun.partialMessageOutput = 0;
+      run.completedOutputTokens = (Number(run.completedOutputTokens) || 0) + output;
+      run.partialMessageOutput = 0;
     }
-    activeRun.lastMessageEndKey = String(message.timestamp || message.id || `end_${activeRun.completedMessageCount = (activeRun.completedMessageCount || 0) + 1}`);
-  } else if (activeRun) {
-    activeRun.completedMessageCount = (activeRun.completedMessageCount || 0) + 1;
-    activeRun.lastMessageEndKey = `end_${activeRun.completedMessageCount}`;
+    run.lastMessageEndKey = String(message.timestamp || message.id || `end_${run.completedMessageCount = (run.completedMessageCount || 0) + 1}`);
+  } else if (run) {
+    run.completedMessageCount = (run.completedMessageCount || 0) + 1;
+    run.lastMessageEndKey = `end_${run.completedMessageCount}`;
   }
 }
 
@@ -5016,7 +5632,7 @@ function recordStreamDelta(conversation, run, deltaText) {
 
 function refreshLiveMetrics() {
   const target = activeRunTarget();
-  const run = activeRun;
+  const run = target?.run || null;
   if (!target || !run?.firstTokenAt) return;
   updateLiveTokenSpeed(target.conversation, run);
   if (target.conversation.id === state.activeConvId) renderTopbar();
@@ -5033,7 +5649,7 @@ function applyUsageMetrics(conversation, rawUsage, options = {}) {
     null,
     conversation.contextWindow || modelContextWindow(usage.provider || rawUsage.provider, usage.model || rawUsage.model)
   );
-  const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
+  const run = activeRuns.get(conversation.id) || null;
   if (run) {
     if (output > 0) {
       if (!options.final) run.partialMessageOutput = output;
@@ -5112,51 +5728,301 @@ function mergeTurnFiles(turn, files) {
 function handleEntryAppended(event) {
   const entry = event.entry || event.data?.entry;
   if (!entry?.id) return;
-  const conversation = activeRunTarget()?.conversation
-    || state.conversations.find((item) => item.sessionId && item.sessionId === event.sessionId)
-    || activeConv();
+  const conversation = resolveEventConversation(event) || activeConv();
   if (conversation) conversation.lastEntryId = String(entry.id);
-  if (!activeRun) return;
-  const target = activeRunTarget();
+  const target = runTargetFor(conversation);
   if (!target) return;
+  const run = target.run;
   const role = entry.message?.role;
   if (entry.type === "message" && role === "user") {
     const entryText = contentText(entry.message.content);
     if (!target.turn.entryId || !entryText || entryText === target.turn.user) {
       target.turn.entryId = String(entry.id);
-      activeRun.entryId = String(entry.id);
+      run.entryId = String(entry.id);
     }
   } else if (entry.type === "message" && role === "assistant" && !target.turn.assistantEntryId) {
     target.turn.assistantEntryId = String(entry.id);
   }
 }
 
+function normalizeQueueText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function queueTextMatches(item, text) {
+  if (!item) return false;
+  const incoming = normalizeQueueText(text);
+  if (!incoming) return false;
+  const candidates = [item.payloadText, item.piText, item.text]
+    .filter(Boolean)
+    .map(normalizeQueueText)
+    .filter(Boolean);
+  if (candidates.some((candidate) => candidate === incoming)) return true;
+  if (candidates.some((candidate) => candidate.length >= 8 && incoming.includes(candidate))) return true;
+  const plain = normalizeQueueText(String(item.text || "").replace(/^\/skill:\S+\s*/gm, ""));
+  return Boolean(plain && plain.length >= 8 && incoming.includes(plain));
+}
+
+function pathMentionKeys(value) {
+  const paths = [];
+  const add = (raw) => {
+    const path = String(raw || "").trim().replace(/[\\/]+$/, "").replace(/^@/, "");
+    if (path) paths.push(path);
+  };
+  for (const attachment of extractPathMentions(value).attachments) add(attachment.path);
+  const text = String(value || "");
+  for (const match of text.matchAll(/(^|[\s])@([A-Za-z0-9_.\-\u4e00-\u9fff]+)/g)) add(match[2]);
+  return [...new Set(paths.map((path) => {
+    const normalized = path.replace(/\\/g, "/").toLowerCase();
+    return normalized.split("/").filter(Boolean).pop() || normalized;
+  }))];
+}
+
+function submissionEchoMatches(item, text, hasImages = false) {
+  if (!item) return false;
+  if (queueTextMatches(item, text)) return true;
+  const incomingKeys = pathMentionKeys(text);
+  const itemKeys = pathMentionKeys([item.payloadText, item.piText, item.text].filter(Boolean).join("\n"));
+  for (const attachment of item.attachments || []) {
+    if (attachment?.path) {
+      const normalized = String(attachment.path).replace(/\\/g, "/").toLowerCase();
+      const basename = normalized.split("/").filter(Boolean).pop() || normalized;
+      if (basename) {
+        itemKeys.push(basename);
+        if (incomingKeys.includes(basename)) return true;
+      }
+    }
+    if (attachment?.name) {
+      const basename = String(attachment.name).trim().toLowerCase();
+      if (basename && incomingKeys.includes(basename)) return true;
+    }
+  }
+  const sharedKey = incomingKeys.find((key) => itemKeys.some((candidate) => candidate === key || candidate.endsWith(`.${key}`) || key.endsWith(`.${candidate}`)));
+  if (sharedKey && sharedKey.length >= 2) return true;
+  const normalizedIncoming = normalizeQueueText(String(text || "").replace(/@[A-Za-z0-9_.\-\u4e00-\u9fff]+/g, " "));
+  const normalizedItem = normalizeQueueText(String(item.text || "").replace(/@[A-Za-z0-9_.\-\u4e00-\u9fff]+/g, " "));
+  if (normalizedIncoming && normalizedItem && (normalizedIncoming === normalizedItem || (normalizedItem.length >= 4 && normalizedIncoming.includes(normalizedItem)))) return true;
+  return !normalizeQueueText(text) && hasImages && (item.attachments || []).some((attachment) => isImageAttachment(attachment));
+}
+
+function rememberDeliveredQueueItem(conversation, item) {
+  if (!conversation || !item) return;
+  if (!Array.isArray(conversation.deliveredQueueItems)) conversation.deliveredQueueItems = [];
+  if (!conversation.deliveredQueueItems.some((entry) => entry.id === item.id)) {
+    conversation.deliveredQueueItems.push({ ...item, deliveredAt: Date.now() });
+  }
+}
+
+function takeDeliveredQueueItem(conversation, text, hasImages = false) {
+  if (!conversation) return null;
+  const now = Date.now();
+  conversation.deliveredQueueItems = (conversation.deliveredQueueItems || [])
+    .filter((item) => now - (item.deliveredAt || now) < 120000);
+  const carriesImages = (item) => hasImages && (item?.attachments || []).some((attachment) => isImageAttachment(attachment));
+  const carriesPathRefs = (item, incoming) => {
+    const paths = (item?.attachments || [])
+      .filter((attachment) => attachment?.kind === "file" || attachment?.kind === "folder")
+      .map((attachment) => String(attachment.path || "").trim())
+      .filter(Boolean);
+    return paths.length > 0 && paths.every((filePath) => incoming.includes(filePath));
+  };
+  const index = conversation.deliveredQueueItems.findIndex((item) =>
+    submissionEchoMatches(item, text, hasImages) || carriesPathRefs(item, String(text || ""))
+  );
+  if (index >= 0) return conversation.deliveredQueueItems.splice(index, 1)[0];
+  const queueIndex = state.queue.findIndex((item) =>
+    item.conversationId === conversation.id
+      && (submissionEchoMatches(item, text, hasImages) || carriesPathRefs(item, String(text || "")))
+  );
+  if (queueIndex >= 0) return state.queue.splice(queueIndex, 1)[0];
+  return null;
+}
+
+function handleUserMessageStart(conversation, message) {
+  if (!conversation) return;
+  const rawText = contentText(message?.content);
+  const rawImages = contentImages(message?.content);
+  const run = activeRuns.get(conversation.id) || null;
+  if (!run) return;
+  const target = runTargetFor(conversation);
+  if (target && !run.userPromptSeen) {
+    run.userPromptSeen = true;
+    if (rawText && !isAttachmentPlaceholder(rawText) && (!target.turn.user || target.turn.user === t("imageMessage"))) {
+      target.turn.user = rawText;
+    }
+    return;
+  }
+  const source = takeChatSubmissionForEcho(conversation, rawText, rawImages.length > 0)
+    || takeDeliveredQueueItem(conversation, rawText, rawImages.length > 0);
+  const text = String(source?.text || rawText || "").trim();
+  const attachments = source?.attachments || [];
+  if (!text && !attachments.length) return;
+  const existingTurn = conversation.turns.find((item) =>
+    (source?.submissionId && item.submissionId === source.submissionId)
+    || (item.pending && (item.queuedMessage || item.steered) && submissionEchoMatches(item, rawText, rawImages.length > 0))
+  );
+  if (existingTurn) {
+    existingTurn.entryId = String(message?.id || existingTurn.entryId || "");
+    existingTurn.pending = false;
+    existingTurn.queuedMessage = false;
+    existingTurn.steered = false;
+    existingTurn.duration = t("running");
+    run.turnId = existingTurn.id;
+    run.turn = existingTurn;
+    run.entryId = existingTurn.entryId;
+    run.userPromptSeen = true;
+    renderQueue();
+    if (conversation.id === state.activeConvId) scheduleStreamRender(conversation);
+    return;
+  }
+  const previous = runTargetFor(conversation)?.turn;
+  if (previous) {
+    previous.pending = false;
+    for (const tool of previous.tools || []) tool.running = false;
+    if (!previous.duration || previous.duration === t("running")) {
+      previous.duration = fmtDuration((performance.now() - (run.turnStartedAt || run.startedAt || performance.now())) / 1000);
+    }
+  }
+  const turn = createTurnRecord(text, attachments, source?.skills || []);
+  turn.pending = false;
+  turn.queuedMessage = false;
+  if (source?.submissionId) turn.submissionId = source.submissionId;
+  turn.submissionKind = source?.kind || "";
+  conversation.turns.push(turn);
+  conversation.running = true;
+  run.turnId = turn.id;
+  run.turn = turn;
+  run.userPromptSeen = true;
+  run.entryId = "";
+  run.replyPrefix = "";
+  run.messageText = "";
+  run.thinkingPrefix = "";
+  run.thinkingText = "";
+  run.segmentChars = 0;
+  run.responseStartedAt = null;
+  run.firstTokenAt = null;
+  run.ttftSeconds = null;
+  run.requestStartedAt = performance.now();
+  run.turnStartedAt = performance.now();
+  conversation.metrics = conversation.metrics || {};
+  conversation.metrics.ttft = "—";
+  conversation.metrics.tps = "— token/s";
+  renderQueue();
+  if (conversation.id === state.activeConvId) {
+    setRunningUI(true);
+    scheduleStreamRender(conversation);
+  }
+  renderSidebar();
+}
+
+function rememberChatSubmission(conversation, submission) {
+  if (!conversation) return;
+  if (!Array.isArray(conversation.chatSubmissionRecords)) conversation.chatSubmissionRecords = [];
+  if (submission.submissionId && conversation.chatSubmissionRecords.some((entry) => entry.submissionId === submission.submissionId)) return;
+  conversation.chatSubmissionRecords.push({ ...submission, createdAt: Date.now() });
+  if (conversation.chatSubmissionRecords.length > 30) conversation.chatSubmissionRecords.shift();
+}
+
+function markChatSubmissionDelivered(conversation, submissionId) {
+  if (!conversation || !submissionId) return;
+  const record = (conversation.chatSubmissionRecords || []).find((entry) => entry.submissionId === submissionId);
+  if (record) record.delivered = true;
+}
+
+function takeChatSubmissionForEcho(conversation, rawText, hasImages = false) {
+  if (!conversation) return null;
+  const records = conversation.chatSubmissionRecords || [];
+  const index = records.findIndex((entry) => !entry.delivered && submissionEchoMatches(entry, rawText, hasImages));
+  if (index < 0) return null;
+  const [record] = records.splice(index, 1);
+  markChatSubmissionDelivered(conversation, record.submissionId);
+  return record;
+}
+
+function renderSteeredTurn(conversation, submission) {
+  if (!conversation) return;
+  const turn = createTurnRecord(submission.text, submission.attachments || [], submission.skills || []);
+  turn.pending = true;
+  turn.queuedMessage = true;
+  turn.steered = true;
+  turn.anchor = t("taskAnchor", {
+    title: String(submission.text || (submission.attachments || [])[0]?.name || t("imageMessage")).replace(/@"[^"]+"|@[A-Za-z0-9_.\-\u4e00-\u9fff]+/g, "").replace(/^\s*·\s*/, "").trim().slice(0, 36) || (submission.attachments || [])[0]?.name || t("imageMessage")
+  });
+  if (submission.submissionId) turn.submissionId = submission.submissionId;
+  turn.submissionKind = "steer";
+  conversation.turns.push(turn);
+  conversation.running = true;
+  renderQueue();
+  if (conversation.id === state.activeConvId) {
+    scheduleStreamRender(conversation);
+    const scroller = $("messagesScroll");
+    if (scroller && userPinnedBottom) scroller.scrollTop = scroller.scrollHeight;
+  }
+  renderSidebar();
+}
+
+function handleChatSubmission(event) {
+  const conversation = resolveEventConversation(event) || activeConv();
+  if (!conversation) return;
+  const kind = event.kind === "steer" || event.streamingBehavior === "steer" ? "steer" : "followUp";
+  const submissionId = String(event.submissionId || "");
+  const record = (conversation.chatSubmissionRecords || []).find((entry) => entry.submissionId === submissionId);
+  const rawAttachments = record?.attachments || (event.images?.length
+    ? event.images.map((image, index) => ({
+        id: `sub_img_${submissionId || index}_${index}`,
+        kind: "image",
+        name: image.name || `image-${index + 1}`,
+        data: image.data || image.url || "",
+        mimeType: image.mimeType || "image/png"
+      }))
+    : []);
+  if (record) {
+    record.delivered = true;
+    record.piText = String(event.message || "");
+    return;
+  }
+  rememberChatSubmission(conversation, {
+    submissionId,
+    kind,
+    text: String(event.message || ""),
+    attachments: rawAttachments,
+    skills: []
+  });
+}
+
 function handleMessageStart(event) {
-  const target = activeRunTarget();
-  if (!target) return;
-  const { conversation, turn } = target;
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
   const message = event.message;
+  if (message?.role === "user") {
+    handleUserMessageStart(conversation, message);
+    return;
+  }
+  const target = runTargetFor(conversation);
+  if (!target) return;
+  const { turn, run } = target;
   if (message?.role === "assistant") {
-    markResponseStart(conversation, activeRun, performance.now());
-    activeRun.messageSeq = (activeRun.messageSeq || 0) + 1;
-    activeRun.segmentChars = 0;
-    if (!activeRun.usageByMessage) activeRun.usageByMessage = new Map();
-    activeRun.replyPrefix = String(turn.reply || "");
-    activeRun.messageText = contentText(message.content);
-    activeRun.thinkingPrefix = String(turn.thinking || "");
-    activeRun.thinkingText = extractMessageThinking(message);
-    if (activeRun.messageText) turn.reply = `${activeRun.replyPrefix}${activeRun.messageText}`;
-    if (activeRun.thinkingText) turn.thinking = `${activeRun.thinkingPrefix}${activeRun.thinkingText}`;
+    markResponseStart(conversation, run, performance.now());
+    run.messageSeq = (run.messageSeq || 0) + 1;
+    run.segmentChars = 0;
+    if (!run.usageByMessage) run.usageByMessage = new Map();
+    run.replyPrefix = String(turn.reply || "");
+    run.messageText = contentText(message.content);
+    run.thinkingPrefix = String(turn.thinking || "");
+    run.thinkingText = extractMessageThinking(message);
+    if (run.messageText) turn.reply = `${run.replyPrefix}${run.messageText}`;
+    if (run.thinkingText) turn.thinking = `${run.thinkingPrefix}${run.thinkingText}`;
     mergeTurnTools(turn, extractMessageTools(message));
     scheduleStreamRender(conversation);
   }
 }
 
 function handleMessageUpdate(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
-  const { conversation, turn } = target;
-  const run = activeRun;
+  const { turn, run } = target;
   const update = event.assistantMessageEvent || event.update || {};
   const updateType = update.type || event.updateType || "";
   if (updateType === "text_delta" || event.type === "text_delta" || event.text_delta) {
@@ -5199,9 +6065,11 @@ function handleMessageUpdate(event) {
 }
 
 function handleToolStart(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
-  markResponseStart(target.conversation, activeRun, performance.now());
+  markResponseStart(target.conversation, target.run, performance.now());
   const tool = findOrCreateTool(target.turn, event);
   tool.running = true;
   tool.ok = true;
@@ -5209,7 +6077,9 @@ function handleToolStart(event) {
 }
 
 function handleToolUpdate(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
   const tool = findOrCreateTool(target.turn, event);
   tool.running = true;
@@ -5236,7 +6106,9 @@ function isFileMutatingTool(event) {
 }
 
 function handleToolEnd(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
   const tool = findOrCreateTool(target.turn, event);
   tool.running = false;
@@ -5248,30 +6120,53 @@ function handleToolEnd(event) {
 }
 
 function handleQueueUpdate(event) {
-  const conversation = resolveEventConversation(event) || activeRunTarget()?.conversation || activeConv();
+  const conversation = resolveEventConversation(event) || activeConv();
   if (!conversation) return;
+  if (conversation.queueRewriteDepth > 0) return;
+  if (conversation.expectedSubmissions?.length) return;
+  if (conversation.chatSubmissionRecords?.some((entry) => entry.kind === "steer" && !entry.delivered)) return;
   const existing = state.queue.filter((item) => item.conversationId === conversation.id);
   const steering = Array.isArray(event.steering) ? event.steering.map((text) => String(text)) : [];
+  const followUp = Array.isArray(event.followUp) ? event.followUp.map((text) => String(text)) : [];
   for (const text of steering) consumeSteeredEcho(conversation, text);
-  const followUp = Array.isArray(event.followUp) ? event.followUp : [];
-  const next = followUp.map((text, index) => {
-    const match = existing.find((item) => item.text === text && !steering.includes(item.text));
-    return {
-      id: match?.id || `q_backend_${Date.now()}_${index}`,
-      conversationId: conversation.id,
-      text: String(text),
-      attachments: match?.attachments || [],
-      steering: false
-    };
-  });
+  const next = [];
+  let leftovers = [];
+  const reconcile = (texts, kind) => {
+    const pool = existing.filter((item) => (item.kind || "followUp") === kind && (!item.submissionId || !conversation.chatSubmissionRecords?.some((entry) => entry.submissionId === item.submissionId)));
+    const used = new Set();
+    texts.forEach((text, index) => {
+      let matchIndex = pool.findIndex((item, itemIndex) => !used.has(itemIndex) && queueTextMatches(item, text));
+      if (matchIndex === -1 && index < pool.length && !used.has(index)) matchIndex = index;
+      const match = matchIndex >= 0 ? pool[matchIndex] : null;
+      if (matchIndex >= 0) used.add(matchIndex);
+      next.push({
+        id: match?.id || `q_backend_${kind}_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`,
+        conversationId: conversation.id,
+        text: match?.text || String(text),
+        payloadText: match?.payloadText || String(text),
+        piText: String(text),
+        attachments: match?.attachments || [],
+        skills: match?.skills || [],
+        kind
+      });
+    });
+    pool.forEach((item, itemIndex) => {
+      if (!used.has(itemIndex)) leftovers.push(item);
+    });
+  };
+  reconcile(steering, "steer");
+  reconcile(followUp, "followUp");
+  for (const item of leftovers) rememberDeliveredQueueItem(conversation, item);
   state.queue = state.queue.filter((item) => item.conversationId !== conversation.id).concat(next);
   renderQueue();
 }
 
 function handleAgentEnd(event) {
-  const target = activeRunTarget();
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  const target = runTargetFor(conversation);
   if (!target) return;
-  const run = activeRun;
+  const run = target.run;
   const messages = Array.isArray(event.messages) ? event.messages : [];
   const assistantMessages = messages.filter((message) => message?.role === "assistant");
   const lastAssistant = [...messages].reverse().find((message) => message?.role === "assistant");
@@ -5279,9 +6174,9 @@ function handleAgentEnd(event) {
     const text = contentText(lastAssistant.content);
     const alreadyEndedCurrent = Boolean(run.lastMessageEndKey)
       && run.lastMessageEndKey === String(lastAssistant.timestamp || lastAssistant.id || run.lastMessageEndKey);
-    const alreadyEndedMessage = (run.completedMessageCount || 0) > 0 && text
-      && String(target.turn.reply || "").endsWith(text)
-      && !run.messageText;
+    const alreadyEndedMessage = Boolean(text)
+      && !String(run.messageText || "").trim()
+      && String(target.turn.reply || "").trim().endsWith(String(text).trim());
     if (text && text !== run.messageText && !alreadyEndedMessage) {
       const currentReply = String(target.turn.reply || "");
       const partial = String(run.messageText || "");
@@ -5289,7 +6184,7 @@ function handleAgentEnd(event) {
         ? currentReply.slice(0, currentReply.length - partial.length)
         : currentReply;
       run.messageText = text;
-      applyAssistantMessage(target.turn, lastAssistant);
+      applyAssistantMessage(target.turn, lastAssistant, run);
     }
     let messagesOutput = 0;
     let hasMessageUsage = false;
@@ -5555,6 +6450,7 @@ function applyConversationTitle(conversation, title) {
   const next = String(title || "").trim();
   if (!conversation || !next) return false;
   conversation.title = next;
+  conversation.titleProvisional = false;
   renderSidebar();
   renderTopbar();
   return true;
@@ -5568,14 +6464,21 @@ function fallbackSummaryTitle(firstTurn) {
     .trim();
   const user = clean(firstTurn?.user);
   const reply = clean(firstTurn?.reply);
+  const attachmentName = messageAttachments(firstTurn)[0]?.name || "";
   const meaningfulUser = user && !/^[0-9\s.,，。!！?？]+$/.test(user) ? user : "";
-  const source = meaningfulUser || reply || user || t("newChat");
+  const source = meaningfulUser || attachmentName || reply || user || t("newChat");
   return source.length > 28 ? `${source.slice(0, 28)}…` : source;
 }
 
-async function requestSessionSummary(conversation) {
-  if (!conversation || conversation.titleSummarizing) return;
-  if (conversation.titleSummarized) return;
+async function requestSessionSummary(conversation, options = {}) {
+  const final = Boolean(options.final);
+  if (!conversation) return;
+  if (conversation.titleSummarizing) {
+    if (final) conversation.titleFinalPending = true;
+    return;
+  }
+  if (!final && conversation.titleSummarized) return;
+  if (final && conversation.titleFinalized) return;
   conversation.titleSummarizing = true;
   const first = conversation.turns[0];
   if (!first) {
@@ -5587,6 +6490,7 @@ async function requestSessionSummary(conversation) {
     // Never borrow the globally active pi session: it may belong to another
     // conversation and would write a title onto the wrong session.
     conversation.titlePending = true;
+    if (final) conversation.titleFinalPending = true;
     conversation.titleSummarizing = false;
     return;
   }
@@ -5594,9 +6498,6 @@ async function requestSessionSummary(conversation) {
     sessionId: sid,
     sessionPath: conversation.sessionPath || "",
     id: sid,
-    model: chatModelRef(),
-    provider: state.models[state.modelIndex]?.provider || "",
-    modelId: state.models[state.modelIndex]?.id || "",
     user: String(first.user || ""),
     reply: String(first.reply || "")
   };
@@ -5614,6 +6515,11 @@ async function requestSessionSummary(conversation) {
       applyConversationTitle(conversation, title);
       conversation.titleSummarized = true;
       conversation.titleFallbackDone = true;
+      if (final) conversation.titleFinalized = true;
+      if (conversation.titleFinalPending && !conversation.titleFinalized) {
+        conversation.titleFinalPending = false;
+        setTimeout(() => void requestSessionSummary(conversation, { final: true }), 0);
+      }
       return;
     }
   } catch {
@@ -5621,7 +6527,7 @@ async function requestSessionSummary(conversation) {
   } finally {
     conversation.titleSummarizing = false;
   }
-  if (!conversation.titleSummarized && !conversation.titleChangedManually) {
+  if (!conversation.titleChangedManually && (!conversation.titleSummarized || final)) {
     applyConversationTitle(conversation, fallbackSummaryTitle(first));
     conversation.titleSummarized = true;
     conversation.titleFallbackDone = true;
@@ -5632,6 +6538,11 @@ async function requestSessionSummary(conversation) {
         body: { action: "rename", sessionId: conversation.sessionId, title: conversation.title }
       }).catch(() => {});
     }
+  }
+  if (final) conversation.titleFinalized = true;
+  if (conversation.titleFinalPending && !conversation.titleFinalized) {
+    conversation.titleFinalPending = false;
+    setTimeout(() => void requestSessionSummary(conversation, { final: true }), 0);
   }
 }
 
@@ -5650,23 +6561,21 @@ const RUN_SCOPED_EVENTS = new Set([
   "agent_end",
   "agent_settled",
   "queue_update",
+  "chat_submission",
   "input"
 ]);
 
 function eventTargetsActiveRun(event) {
-  if (!activeRun) return true;
-  const sessionId = String(event.sessionId || event.session_id || "");
-  const sessionPath = String(event.sessionPath || event.session_path || "");
-  if (activeRun.sessionId && sessionId && activeRun.sessionId === sessionId) return true;
-  if (activeRun.sessionPath && sessionPath && sameLocalPath(activeRun.sessionPath, sessionPath)) return true;
-  if ((sessionId || sessionPath) && activeRun.sessionId) return false;
+  if (event?.type === "queue_update") return true;
   const conversation = resolveEventConversation(event);
-  return !conversation || conversation.id === activeRun.conversationId;
+  if (!conversation) return false;
+  return activeRuns.has(conversation.id) || Boolean(conversation.running);
 }
 
 function settleBackgroundConversation(event) {
   const conversation = resolveEventConversation(event);
   if (!conversation) return;
+  activeRuns.delete(conversation.id);
   conversation.running = false;
   conversation.cancelled = Boolean(event.aborted);
   const last = conversation.turns?.[conversation.turns.length - 1];
@@ -5682,6 +6591,10 @@ function settleBackgroundConversation(event) {
 
 function handleChatEvent(event) {
   if (!event || typeof event !== "object") return;
+  if (event.type === "chat_submission") {
+    handleChatSubmission(event);
+    return;
+  }
   if (RUN_SCOPED_EVENTS.has(event.type) && !eventTargetsActiveRun(event)) {
     if (event.type === "agent_settled") settleBackgroundConversation(event);
     return;
@@ -5701,8 +6614,9 @@ function handleChatEvent(event) {
       }
       if (event.status === "exited") {
         const conversation = resolveEventConversation(event);
-        if (activeRun && (!conversation || conversation.id === activeRun.conversationId)) {
-          const target = activeRunTarget();
+        const runTarget = runTargetFor(conversation);
+        if (runTarget) {
+          const target = runTarget;
           if (target) finalizeActiveRun(target.conversation, target.turn, { error: event.error || "pi session exited" });
         } else if (conversation) {
           settleBackgroundConversation(event);
@@ -5710,10 +6624,11 @@ function handleChatEvent(event) {
       }
       break;
     case "agent_start":
-      if (activeRun) {
-        activeRun.started = true;
-        const target = activeRunTarget();
+      {
+        const conversation = resolveEventConversation(event);
+        const target = runTargetFor(conversation);
         if (target) {
+          target.run.started = true;
           target.conversation.running = true;
           if (target.conversation.id === state.activeConvId) setRunningUI(true);
         }
@@ -5731,9 +6646,10 @@ function handleChatEvent(event) {
       break;
     case "message_end":
       if (event.message?.role === "assistant") {
-        const target = activeRunTarget();
+        const conversation = resolveEventConversation(event);
+        const target = runTargetFor(conversation);
         if (target) {
-          applyAssistantMessage(target.turn, event.message);
+          applyAssistantMessage(target.turn, event.message, target.run);
           scheduleStreamRender(target.conversation);
         }
       }
@@ -5760,48 +6676,60 @@ function handleChatEvent(event) {
       handleAgentEnd(event);
       break;
     case "agent_settled":
-      let settledTurn = null;
-      let conversation = null;
-      const runBaseline = activeRun?.diffBaseline || null;
-      const runBaselineReady = activeRun?.baselineReady || null;
-      if (activeRun) {
-        const target = activeRunTarget();
-        if (target) {
-          conversation = target.conversation;
-          settledTurn = target.turn;
-          finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
-          if (!event.aborted && state.backendOnline) {
-            settledTurn.diffSettledPending = true;
-            void (async () => {
-              if (runBaselineReady) await runBaselineReady;
-              settledTurn.diffSettledPending = false;
-              if (!settledTurn.turnFilesResolved) {
-                const baseline = runBaseline || (await runBaselineReady) || conversation.diffBaseline || null;
-                await fetchTurnWorkspaceDiff(conversation, settledTurn, baseline);
-              }
-            })();
-          } else {
-            settledTurn.turnFilesResolved = true;
+      {
+        let conversation = resolveEventConversation(event) || activeConv();
+        let settledTurn = null;
+        const run = conversation ? activeRuns.get(conversation.id) : null;
+        const runBaseline = run?.diffBaseline || null;
+        const runBaselineReady = run?.baselineReady || null;
+        if (run && conversation) {
+          const target = runTargetFor(conversation);
+          if (target) {
+            settledTurn = target.turn;
+            if (!event.aborted && state.backendOnline) settledTurn.diffSettledPending = true;
+            finalizeActiveRun(target.conversation, target.turn, { aborted: Boolean(event.aborted) });
+            if (!event.aborted && state.backendOnline) {
+              void (async () => {
+                if (runBaselineReady) await runBaselineReady;
+                settledTurn.diffSettledPending = false;
+                if (!settledTurn.turnFilesResolved) {
+                  const baseline = runBaseline || (await runBaselineReady) || conversation.diffBaseline || null;
+                  await fetchTurnWorkspaceDiff(conversation, settledTurn, baseline);
+                } else if (conversation.id === state.activeConvId) {
+                  renderMessages();
+                }
+              })();
+            } else {
+              settledTurn.turnFilesResolved = true;
+            }
           }
         }
-      }
-      if (state.backendOnline) {
-        conversation = conversation || resolveEventConversation(event) || activeConv();
-        settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
-        if (conversation && settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
-          if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
-          else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
-        }
-        if (conversation && settledTurn === conversation.turns[0] && !conversation.titleSummarized && !conversation.titleChangedManually) {
-          void requestSessionSummary(conversation);
+        if (state.backendOnline) {
+          conversation = conversation || activeConv();
+          settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
+          if (conversation && !run) conversation.running = false;
+          if (conversation && settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
+            if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
+            else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
+          }
+          if (conversation && settledTurn === conversation.turns[0] && !conversation.titleChangedManually && !conversation.titleFinalized) {
+            void requestSessionSummary(conversation, { final: true });
+          }
         }
       }
       break;
     case "queue_update":
       handleQueueUpdate(event);
       break;
+    case "chat_submission":
+      handleChatSubmission(event);
+      break;
     case "input":
-      if (activeRun && !activeRun.started) activeRun.started = true;
+      {
+        const conversation = resolveEventConversation(event);
+        const target = runTargetFor(conversation);
+        if (target && !target.run.started) target.run.started = true;
+      }
       break;
     case "extension_ui_request":
       handleExtensionUIRequest(event);
@@ -5816,7 +6744,7 @@ function handleChatEvent(event) {
 
 function finalizeActiveRun(conversation, turn, options = {}) {
   if (!conversation) return;
-  const run = activeRun && activeRun.conversationId === conversation.id ? activeRun : null;
+  const run = activeRuns.get(conversation.id) || null;
   conversation.metrics = conversation.metrics || {};
   if (run?.firstTokenAt) {
     calibrateFinalTokenSpeed(conversation, run);
@@ -5834,15 +6762,9 @@ function finalizeActiveRun(conversation, turn, options = {}) {
     for (const tool of turn.tools || []) tool.running = false;
     if (options.aborted && !String(turn.reply || "").trim()) turn.reply = t("interrupted");
     if (options.error && !String(turn.reply || "").trim()) turn.reply = `> ${options.error}`;
-    if (run) turn.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
+    if (run) turn.duration = fmtDuration((performance.now() - (run.turnStartedAt || run.startedAt)) / 1000);
   }
-  if (run && run.conversationId === conversation.id) {
-    activeRun = null;
-  }
-  if (state.backendOnline) {
-    state.queue = state.queue.filter((item) => item.conversationId !== conversation.id);
-    renderQueue();
-  }
+  if (run && run.conversationId === conversation.id) activeRuns.delete(conversation.id);
   if (conversation.id === state.activeConvId) {
     setRunningUI(false);
     renderMessages();
@@ -5986,14 +6908,18 @@ function turnIsSettling(conversation, turn) {
   return Boolean(turn?.diffSettledPending);
 }
 
-function dispatchTurn(conversation, text, attachments = [], skills = [], preBaseline = undefined) {
-  const startedAt = performance.now();
-  const turnId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const turn = {
-    id: turnId,
+function createTurnRecord(text, attachments = [], skills = []) {
+  const attachmentList = normalizeAttachments(attachments);
+  const images = attachmentList
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ url: attachmentDataUrl(attachment), name: attachment.name }))
+    .filter((image) => image.url);
+  const anchorTitle = String(text || attachmentList[0]?.name || t("imageMessage")).slice(0, 36);
+  return {
+    id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     entryId: "",
     assistantEntryId: "",
-    anchor: t("taskAnchor", { title: String(text || t("imageMessage")).slice(0, 36) }),
+    anchor: t("taskAnchor", { title: anchorTitle }),
     duration: t("running"),
     user: text,
     skills: [...new Set((skills || []).map((skill) => String(skill || "").trim()).filter(Boolean))],
@@ -6002,12 +6928,25 @@ function dispatchTurn(conversation, text, attachments = [], skills = [], preBase
     reply: "",
     files: [],
     turnFilesResolved: !state.backendOnline,
-    images: attachments.map((attachment) => ({ url: attachment.url, name: attachment.name })),
+    attachments: attachmentList,
+    images,
     pending: true
   };
+}
+
+function dispatchTurn(conversation, text, attachments = [], skills = [], preBaseline = undefined) {
+  const startedAt = performance.now();
+  const turn = createTurnRecord(text, attachments, skills);
   conversation.runToken = (conversation.runToken || 0) + 1;
   turn.runToken = conversation.runToken;
   conversation.turns.push(turn);
+  if (conversation.turns.length === 1 && (!conversation.title || conversation.title === t("newChat"))) {
+    const provisional = fallbackSummaryTitle(turn);
+    if (provisional) {
+      conversation.title = provisional;
+      conversation.titleProvisional = true;
+    }
+  }
   conversation.running = true;
   conversation.cancelled = false;
   conversation.metrics = conversation.metrics || {};
@@ -6049,11 +6988,13 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     return;
   }
 
-  activeRun = {
+  const run = {
     conversationId: conversation.id,
     turnId: turn.id,
     startedAt,
+    turnStartedAt: startedAt,
     entryId: turn.entryId || "",
+    userPromptSeen: false,
     replyPrefix: String(turn.reply || ""),
     messageText: "",
     thinkingPrefix: String(turn.thinking || ""),
@@ -6068,23 +7009,24 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
     partialMessageOutput: 0,
     started: false
   };
-  const runRef = activeRun;
+  activeRuns.set(conversation.id, run);
+  const runRef = run;
   runRef.baselineReady = (async () => {
     let baseline = preBaseline !== undefined
       ? preBaseline
       : await captureTurnDiffBaseline(conversation);
     if (baseline && typeof baseline.then === "function") baseline = await baseline;
-    if (runRef === activeRun) runRef.diffBaseline = baseline;
+    if (runRef === activeRuns.get(conversation.id)) runRef.diffBaseline = baseline;
     if (turn.diffBaseline === undefined || turn.diffBaseline === null) turn.diffBaseline = baseline;
     conversation.diffBaseline = baseline;
     return baseline;
   })();
 
   const ready = await ensureChatStream();
-  if (runRef !== activeRun || conversation.runToken !== token) return;
+  if (runRef !== activeRuns.get(conversation.id) || conversation.runToken !== token) return;
   if (!ready) {
     const message = t("streamUnavailable");
-    if (activeRun === runRef) activeRun = null;
+    if (runRef === activeRuns.get(conversation.id)) activeRuns.delete(conversation.id);
     turn.pending = false;
     turn.reply = `> ${message}`;
     turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
@@ -6097,7 +7039,7 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
   }
   // The baseline snapshot must describe the workspace before pi starts the turn.
   await runRef.baselineReady;
-  if (runRef !== activeRun || conversation.runToken !== token) return;
+  if (runRef !== activeRuns.get(conversation.id) || conversation.runToken !== token) return;
 
   try {
     const skills = Array.isArray(turn.skills) ? turn.skills : [];
@@ -6108,17 +7050,17 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
       timeout: 30000,
       body: buildChatPayload(conversation, bodyText, attachments, { skills })
     });
-    if (runRef !== activeRun && activeRun !== null) return;
+    if (runRef !== activeRuns.get(conversation.id)) return;
     if (conversation.runToken !== token) return;
     syncConversationSession(conversation, response);
-    const currentRun = activeRun || runRef;
+    const currentRun = activeRuns.get(conversation.id) || runRef;
     if (currentRun) {
       if (response?.sessionId) currentRun.sessionId = response.sessionId;
       if (response?.sessionPath) currentRun.sessionPath = response.sessionPath;
     }
     if (response?.disposition === "handled") {
       setTimeout(async () => {
-        if (activeRun === runRef && !runRef.started && runRef.conversationId === conversation.id) {
+        if (runRef === activeRuns.get(conversation.id) && !runRef.started) {
           finalizeActiveRun(conversation, turn);
           await runRef.baselineReady;
           applyTurnDiffFiles(conversation, turn, [], runRef.diffBaseline?.rootDir || "");
@@ -6128,7 +7070,8 @@ async function requestChatReply(conversation, turn, text, attachments, token, st
   } catch (error) {
     if (conversation.runToken !== token) return;
     const message = t("sendFailed", { message: error?.message || String(error) });
-    if (activeRun?.conversationId === conversation.id && activeRun.turnId === turn.id) activeRun = null;
+    const currentRun = activeRuns.get(conversation.id);
+    if (currentRun && currentRun.turnId === turn.id) activeRuns.delete(conversation.id);
     turn.pending = false;
     turn.reply = `> ${message}`;
     turn.duration = fmtDuration((performance.now() - startedAt) / 1000);
@@ -6163,13 +7106,36 @@ async function captureAndStoreQueuedBaseline(conversation) {
 async function sendSteer(conversation, text, attachments = [], skills = []) {
   const ready = await ensureChatStream();
   if (!ready) throw new Error(t("streamUnavailable"));
-  return API.request("/api/chat/steer", {
+  const submissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const submission = {
+    submissionId,
+    kind: "steer",
+    text,
+    payloadText: withSkillCommands(text, skills),
+    attachments,
+    skills: [...(skills || [])]
+  };
+  rememberChatSubmission(conversation, submission);
+  renderSteeredTurn(conversation, submission);
+  try {
+    const response = await API.request("/api/chat/send", {
     method: "POST",
     timeout: 30000,
     body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
+      streamingBehavior: "steer",
+      submissionId,
       skills: [...(skills || [])]
     })
   });
+  syncConversationSession(conversation, response);
+  return response;
+  } catch (error) {
+    conversation.chatSubmissionRecords = (conversation.chatSubmissionRecords || []).filter((entry) => entry.submissionId !== submissionId);
+    conversation.turns = conversation.turns.filter((turn) => turn.submissionId !== submissionId);
+    renderQueue();
+    if (conversation.id === state.activeConvId) scheduleStreamRender(conversation);
+    throw error;
+  }
 }
 
 async function queueFollowUp(conversation, text, attachments = [], skills = []) {
@@ -6177,10 +7143,22 @@ async function queueFollowUp(conversation, text, attachments = [], skills = []) 
     id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     conversationId: conversation.id,
     text,
+    payloadText: withSkillCommands(text, skills),
     attachments,
     skills: [...(skills || [])],
+    kind: "followUp",
     diffBaseline: null
   };
+  const submissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  item.submissionId = submissionId;
+  rememberChatSubmission(conversation, {
+    submissionId,
+    kind: "followUp",
+    text: item.text,
+    payloadText: item.payloadText,
+    attachments: item.attachments || [],
+    skills: [...item.skills]
+  });
   state.queue.push(item);
   renderQueue();
   if (!state.backendOnline) {
@@ -6190,19 +7168,24 @@ async function queueFollowUp(conversation, text, attachments = [], skills = []) 
   try {
     const ready = await ensureChatStream();
     if (!ready) throw new Error(t("streamUnavailable"));
-    item.diffBaseline = await captureAndStoreQueuedBaseline(conversation);
     const response = await API.request("/api/chat/send", {
       method: "POST",
       timeout: 30000,
-      body: buildChatPayload(conversation, withSkillCommands(text, item.skills), attachments, {
+      body: buildChatPayload(conversation, item.payloadText, attachments, {
         streamingBehavior: "followUp",
+        submissionId,
         skills: [...item.skills]
       })
     });
     syncConversationSession(conversation, response);
     item.turnAttached = true;
+    if (response?.disposition === "handled") {
+      state.queue = state.queue.filter((entry) => entry.id !== item.id);
+      renderQueue();
+    }
     showToast(t("queued"), "info", 1400);
   } catch (error) {
+    conversation.chatSubmissionRecords = (conversation.chatSubmissionRecords || []).filter((entry) => entry.submissionId !== submissionId);
     state.queue = state.queue.filter((entry) => entry.id !== item.id);
     renderQueue();
     showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
@@ -6211,7 +7194,7 @@ async function queueFollowUp(conversation, text, attachments = [], skills = []) 
 
 async function stopConversation(conversation) {
   if (!conversation || !conversation.running) return;
-  const run = activeRun?.conversationId === conversation.id ? activeRun : null;
+  const run = activeRuns.get(conversation.id) || null;
   const last = conversation.turns[conversation.turns.length - 1];
   if (!state.backendOnline) {
     conversation.running = false;
@@ -6232,12 +7215,26 @@ async function stopConversation(conversation) {
   if (last?.pending) {
     last.pending = false;
     if (!last.reply) last.reply = t("interrupted");
-    if (run) last.duration = fmtDuration((performance.now() - run.startedAt) / 1000);
+    if (run) last.duration = fmtDuration((performance.now() - (run.turnStartedAt || run.startedAt)) / 1000);
   }
   if (conversation.id === state.activeConvId) setRunningUI(false);
   renderMessages();
   renderSidebar();
   try {
+    try {
+      await API.request("/api/chat/queue/clear", {
+        method: "POST",
+        timeout: 8000,
+        body: {
+          sessionId: conversation.sessionId || "",
+          sessionPath: conversation.sessionPath || ""
+        }
+      });
+    } catch {
+      // Older bridges may not expose clear_queue; abort still stops the run.
+    }
+    state.queue = state.queue.filter((item) => item.conversationId !== conversation.id);
+    renderQueue();
     await API.request("/api/chat/abort", {
       method: "POST",
       timeout: 35000,
@@ -6246,7 +7243,6 @@ async function stopConversation(conversation) {
         sessionPath: conversation.sessionPath || ""
       }
     });
-    if (run && activeRun === run) activeRun = null;
     showToast(t("stopped"), "info", 1500);
   } catch (error) {
     conversation.cancelled = false;
@@ -6261,14 +7257,16 @@ async function stopConversation(conversation) {
   }
 }
 
-function handleSend() {
-  const conversation = activeConv();
+async function handleSend() {
   const input = $("composerInput");
+  await waitPendingAttachmentTasks();
+  const conversation = activeConv();
   const text = input.value.trim();
   const attachments = state.attachments.slice();
   const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
+  const running = Boolean(conversation?.running || activeRuns.get(conversation?.id));
   if (!text && !attachments.length) {
-    if (conversation?.running) stopConversation(conversation);
+    if (running) stopConversation(conversation);
     return;
   }
   input.value = "";
@@ -6279,52 +7277,94 @@ function handleSend() {
   renderAttachments();
   $("slashPopover").hidden = true;
   $("atPopover").hidden = true;
-  const finalText = text || t("imageMessage");
-  if (conversation.running) {
-    void queueFollowUp(conversation, finalText, attachments, skills);
+  await ensureAttachmentData(attachments);
+  const finalText = text;
+  if (running) {
+    void steerComposer("steer", { text: finalText, attachments, skills, skipClear: true });
   } else {
     const preBaseline = captureTurnDiffBaseline(conversation);
     dispatchTurn(conversation, finalText, attachments, skills, preBaseline);
   }
+  setRunningUI(true);
 }
 
-async function steerComposer() {
-  const conversation = activeConv();
+async function steerComposer(mode = "steer", draft = null) {
   const input = $("composerInput");
-  const text = input.value.trim();
-  const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
-  if (!text) return;
-  if (!conversation.running) {
-    handleSend();
+  await waitPendingAttachmentTasks();
+  const conversation = activeConv();
+  const text = draft ? draft.text : input.value.trim();
+  const attachments = draft ? draft.attachments : state.attachments.slice();
+  const skills = draft ? draft.skills : (Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : []);
+  if (!text && !attachments.length) return;
+  const running = Boolean(conversation?.running || activeRuns.get(conversation?.id));
+  if (!running && mode === "steer") {
+    void handleSend();
     return;
   }
-  const attachments = state.attachments.slice();
-  input.value = "";
-  input.style.height = "";
-  state.attachments = [];
-  state.selectedSkills = [];
-  renderSkills();
-  renderAttachments();
+  if (!draft?.skipClear) {
+    input.value = "";
+    input.style.height = "";
+    state.attachments = [];
+    state.selectedSkills = [];
+    renderSkills();
+    renderAttachments();
+  }
+  await ensureAttachmentData(attachments);
   if (!state.backendOnline) {
-    conversation.runToken = (conversation.runToken || 0) + 1;
-    conversation.running = false;
-    const last = conversation.turns[conversation.turns.length - 1];
-    if (last?.pending) {
-      last.pending = false;
-      if (!last.reply) last.reply = t("interrupted");
+    if (mode === "steer") {
+      conversation.runToken = (conversation.runToken || 0) + 1;
+      conversation.running = false;
+      const last = conversation.turns[conversation.turns.length - 1];
+      if (last?.pending) {
+        last.pending = false;
+        if (!last.reply) last.reply = t("interrupted");
+      }
+      dispatchTurn(conversation, text, attachments, skills);
+      renderAll();
+      showToast(t("steered"), "success", 1400);
+    } else {
+      void queueFollowUp(conversation, text, attachments, skills);
     }
-    dispatchTurn(conversation, text || t("imageMessage"), attachments, skills);
-    renderAll();
-    showToast(t("steered"), "success", 1400);
     return;
   }
+  const item = {
+    id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    conversationId: conversation.id,
+    text,
+    payloadText: withSkillCommands(text, skills),
+    attachments,
+    skills: [...skills],
+    kind: "followUp"
+  };
+  if (mode === "steer") {
+    try {
+      await sendSteer(conversation, text, attachments, skills);
+      showToast(t("steered"), "success", 1400);
+    } catch (error) {
+      if (!input.value) {
+        input.value = text;
+        state.attachments = attachments;
+        state.selectedSkills = skills;
+        renderSkills();
+        renderAttachments();
+      }
+      setRunningUI(true);
+      showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
+    }
+    return;
+  }
+  state.queue.push(item);
+  renderQueue();
   try {
-    const steerBaselinePromise = captureTurnDiffBaseline(conversation);
-    await sendSteer(conversation, text, attachments, skills);
-    const steerBaseline = await steerBaselinePromise;
-    conversation.queuedDiffBaseline = steerBaseline;
-    showToast(t("steered"), "success", 1400);
+    const response = await sendFollowUpNow(conversation, item);
+    if (response?.disposition === "handled") {
+      state.queue = state.queue.filter((entry) => entry.id !== item.id);
+      renderQueue();
+    }
+    showToast(t("queued"), "success", 1400);
   } catch (error) {
+    state.queue = state.queue.filter((entry) => entry.id !== item.id);
+    renderQueue();
     if (!input.value) {
       input.value = text;
       state.attachments = attachments;
@@ -6332,8 +7372,35 @@ async function steerComposer() {
       renderSkills();
       renderAttachments();
     }
+    setRunningUI(true);
     showToast(t("sendFailed", { message: error?.message || String(error) }), "danger", 2600);
   }
+  setRunningUI(running);
+}
+
+async function sendFollowUpNow(conversation, item) {
+  const ready = await ensureChatStream();
+  if (!ready) throw new Error(t("streamUnavailable"));
+  const submissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  rememberChatSubmission(conversation, {
+    submissionId,
+    kind: "followUp",
+    text: item.text,
+    payloadText: item.payloadText,
+    attachments: item.attachments || [],
+    skills: [...(item.skills || [])]
+  });
+  const response = await API.request("/api/chat/send", {
+    method: "POST",
+    timeout: 30000,
+    body: buildChatPayload(conversation, item.payloadText, item.attachments || [], {
+      streamingBehavior: "followUp",
+      submissionId,
+      skills: [...(item.skills || [])]
+    })
+  });
+  syncConversationSession(conversation, response);
+  return response;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -6349,13 +7416,16 @@ function renderAttachments() {
   const fileSvg = `<svg class="icon" style="width:14px;height:14px;flex-shrink:0;color:var(--muted)" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`;
   state.attachments.forEach((attachment) => {
     const chip = document.createElement("div");
-    chip.className = "attachment-chip";
+    chip.className = `attachment-chip${attachment.kind === "image" ? " attachment-chip-image" : ""}`;
     if (attachment.path) chip.title = attachment.path;
+    const imageUrl = attachment.kind === "image" ? (attachment.url || attachmentDataUrl(attachment)) : "";
     const lead = attachment.kind === "folder"
       ? folderSvg
       : attachment.kind === "file"
         ? fileSvg
-        : `<img src="${escapeAttr(attachment.url)}" alt="" />`;
+        : imageUrl
+          ? `<img src="${escapeAttr(imageUrl)}" alt="" />`
+          : fileSvg;
     chip.innerHTML = `${lead}<span class="attachment-name">${escapeHtml(attachment.name)}</span><button class="attachment-remove" type="button" data-tt-key="remove" aria-label="remove">×</button>`;
     chip.querySelector("button").onclick = () => {
       state.attachments = state.attachments.filter((item) => item.id !== attachment.id);
@@ -6387,27 +7457,207 @@ function addPathAttachments(entries) {
   if (added) renderAttachments();
 }
 
+const pendingAttachmentTasks = new Set();
+
+function trackAttachmentTask(task) {
+  const promise = Promise.resolve(task).catch(() => false).finally(() => pendingAttachmentTasks.delete(promise));
+  pendingAttachmentTasks.add(promise);
+  return promise;
+}
+
+async function waitPendingAttachmentTasks() {
+  while (pendingAttachmentTasks.size) {
+    await Promise.allSettled([...pendingAttachmentTasks]);
+  }
+}
+
+function addImageDataUrl(dataUrl, name = "") {
+  const parsed = parseDataUrl(dataUrl);
+  if (!parsed || !isImageMime(parsed.mimeType) || !parsed.data) return false;
+  const resolvedName = String(name || `image-${Date.now()}.png`).trim();
+  if (state.attachments.some((attachment) => attachment.kind === "image" && attachment.data && attachment.data === parsed.data)) {
+    return true;
+  }
+  state.attachments.push({
+    id: attachmentId("img"),
+    kind: "image",
+    name: resolvedName,
+    type: parsed.mimeType,
+    mimeType: parsed.mimeType,
+    data: parsed.data,
+    url: dataUrl,
+    ready: Promise.resolve()
+  });
+  renderAttachments();
+  showToast(t("imageAttached"), "info", 1200);
+  return true;
+}
+
+async function addImageFromPath(path, name = "") {
+  const filePath = String(path || "").trim();
+  if (!filePath) return false;
+  try {
+    const data = await API.request("/api/files/image", {
+      method: "POST",
+      timeout: 20000,
+      body: { path: filePath }
+    });
+    const dataUrl = String(data?.dataUrl || data?.data || "");
+    if (!dataUrl) throw new Error("empty image response");
+    return addImageDataUrl(dataUrl, data?.name || name || attachmentNameFromPath(filePath));
+  } catch {
+    return false;
+  }
+}
+
+async function addImageFromUrl(url, name = "") {
+  const source = String(url || "").trim();
+  if (!/^https?:\/\//i.test(source)) return false;
+  try {
+    const data = await API.request("/api/files/image", {
+      method: "POST",
+      timeout: 20000,
+      body: { url: source }
+    });
+    const dataUrl = String(data?.dataUrl || data?.data || "");
+    if (!dataUrl) throw new Error("empty image response");
+    return addImageDataUrl(dataUrl, data?.name || name || attachmentNameFromPath(source));
+  } catch {
+    return false;
+  }
+}
+
+function extractHtmlImageSources(html) {
+  const source = String(html || "").trim();
+  if (!source) return [];
+  const values = [];
+  const add = (value) => {
+    const text = String(value || "").trim();
+    if (!text) return;
+    if (!values.some((item) => item === text)) values.push(text);
+  };
+  try {
+    const doc = new DOMParser().parseFromString(source, "text/html");
+    doc.querySelectorAll("img[src]").forEach((image) => add(image.getAttribute("src")));
+  } catch {
+    // Fall back to the regex below for older embedded runtimes.
+  }
+  if (!values.length) {
+    const regex = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+    let match;
+    while ((match = regex.exec(source))) add(match[1] || match[2] || match[3] || "");
+  }
+  return values;
+}
+
+function fileUrlToPath(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "file:") return "";
+    let filePath = decodeURIComponent(url.pathname || "");
+    const host = decodeURIComponent(url.hostname || "");
+    if (host) return `\\\\${host}${filePath.replace(/\//g, "\\")}`;
+    if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
+    return filePath.replace(/\//g, "\\");
+  } catch {
+    return "";
+  }
+}
+
 function addImageFiles(files) {
-  const images = Array.from(files || []).filter((file) => file.type?.startsWith("image/"));
+  const images = Array.from(files || []).filter((file) => isImageFile(file));
   if (!images.length) return;
   for (const file of images) {
+    const mimeType = isImageMime(file.type) ? file.type : imageMimeForPath(file.name) || "image/png";
     const attachment = {
-      id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      name: file.name || "image",
-      type: file.type,
-      mimeType: file.type || "image/png",
+      id: attachmentId("img"),
+      kind: "image",
+      name: file.name || `image-${Date.now()}.png`,
+      type: mimeType,
+      mimeType,
       data: "",
       url: URL.createObjectURL(file)
     };
     state.attachments.push(attachment);
-    const reader = new FileReader();
-    reader.onload = () => {
-      attachment.data = typeof reader.result === "string" ? reader.result : "";
-    };
-    reader.readAsDataURL(file);
+    attachment.ready = new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const parsed = parseDataUrl(reader.result);
+        if (parsed) {
+          attachment.data = parsed.data;
+          attachment.mimeType = attachment.mimeType || parsed.mimeType;
+        }
+        resolve();
+      };
+      reader.onerror = () => resolve();
+      reader.readAsDataURL(file);
+    });
   }
   renderAttachments();
   showToast(t("imageAttached"), "info", 1200);
+}
+
+async function addImageSources(sources, options = {}) {
+  let added = false;
+  for (const source of sources || []) {
+    const value = typeof source === "string" ? source : String(source?.url || "");
+    if (!value) continue;
+    if (/^data:image\//i.test(value)) {
+      if (addImageDataUrl(value, source?.name || "")) added = true;
+      continue;
+    }
+    if (/^file:/i.test(value)) {
+      const filePath = fileUrlToPath(value);
+      if (!filePath) continue;
+      const name = source?.name || attachmentNameFromPath(filePath);
+      if (await addImageFromPath(filePath, name)) {
+        added = true;
+      } else {
+        addPathAttachments([{ kind: "file", name, path: filePath }]);
+        added = true;
+      }
+      continue;
+    }
+    if (/^https?:\/\//i.test(value)) {
+      if (await addImageFromUrl(value, source?.name || attachmentNameFromPath(value))) added = true;
+    }
+  }
+  if (!added && options.showFailure) showToast(t("imageReadFailed"), "danger", 2400);
+  return added;
+}
+
+function looksLikeAbsoluteDroppedPath(value) {
+  const text = String(value || "").trim();
+  return /^[A-Za-z]:[\\/]/.test(text) || /^\\\\[^\\]/.test(text);
+}
+
+function droppedPathCandidates(dt) {
+  const candidates = [];
+  const add = (value) => {
+    const text = String(value || "").trim();
+    if (!looksLikeAbsoluteDroppedPath(text)) return;
+    if (!candidates.some((item) => item.toLowerCase() === text.toLowerCase())) candidates.push(text);
+  };
+  for (const line of String(dt.getData("text/plain") || "").split(/\r?\n/)) add(line);
+  for (const line of String(dt.getData("text/uri-list") || "").split(/\r?\n/)) {
+    const value = line.trim();
+    if (!/^file:/i.test(value)) continue;
+    const filePath = fileUrlToPath(value);
+    if (filePath) add(filePath);
+  }
+  return candidates;
+}
+
+function matchingDroppedPath(candidates, name, index = 0) {
+  const base = String(name || "").trim().toLowerCase();
+  if (base) {
+    const match = candidates.find((candidate) => {
+      const tail = candidate.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+      return tail.toLowerCase() === base;
+    });
+    if (match) return match;
+  }
+  return candidates[index] || "";
 }
 
 /* -------------------------------------------------------------------------- */
@@ -6827,8 +8077,19 @@ function bindEvents() {
   };
   $("btnSend").onclick = () => {
     const conversation = activeConv();
-    if (conversation?.running) stopConversation(conversation);
+    const hasDraft = Boolean(($("composerInput")?.value || "").trim()) || state.attachments.length > 0;
+    if ((conversation?.running || activeRuns.get(conversation?.id)) && !hasDraft) void stopConversation(conversation);
     else handleSend();
+  };
+  $("btnQueueFollowUp").onclick = () => {
+    const conversation = activeConv();
+    if (!conversation || !(conversation.running || activeRuns.get(conversation.id))) return;
+    const hasDraft = Boolean(($("composerInput")?.value || "").trim()) || state.attachments.length > 0;
+    if (!hasDraft) {
+      showToast(t("followUpPlaceholder"), "info", 1600);
+      return;
+    }
+    void steerComposer("followUp");
   };
   $("imageFileInput").onchange = (event) => {
     const selected = Array.from(event.target.files || []);
@@ -6883,6 +8144,8 @@ function bindEvents() {
   composer.addEventListener("input", () => {
     composer.style.height = "auto";
     composer.style.height = `${Math.min(composer.scrollHeight, 180)}px`;
+    const conversation = activeConv();
+    setRunningUI(Boolean(conversation?.running || activeRuns.get(conversation?.id)));
     const token = currentToken(composer);
     if (token?.type === "/") {
       state.slashIndex = 0;
@@ -6944,21 +8207,30 @@ function bindEvents() {
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (event.ctrlKey) steerComposer();
-      else handleSend();
+      handleSend();
     }
   });
   const handleImagePaste = (event) => {
-    const fromItems = Array.from(event.clipboardData?.items || [])
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const fromItems = Array.from(clipboard.items || [])
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter(Boolean);
-    const fromFiles = Array.from(event.clipboardData?.files || [])
+    const fromFiles = Array.from(clipboard.files || [])
       .filter((file) => file.type?.startsWith("image/"));
     const files = fromItems.length ? fromItems : fromFiles;
+    const htmlSources = extractHtmlImageSources(clipboard.getData("text/html") || "");
+    const plain = clipboard.getData("text/plain") || "";
+    const placeholderOnly = !files.length && !htmlSources.length && isAttachmentPlaceholder(plain);
+    if (!files.length && !htmlSources.length && !placeholderOnly) return;
+    event.preventDefault();
     if (files.length) {
-      event.preventDefault();
       addImageFiles(files);
+    } else if (htmlSources.length) {
+      trackAttachmentTask(addImageSources(htmlSources, { showFailure: true }));
+    } else if (placeholderOnly) {
+      showToast(t("imageReadFailed"), "danger", 2400);
     }
   };
   composer.addEventListener("paste", handleImagePaste);
@@ -6997,37 +8269,97 @@ function bindEvents() {
 
     const imageFiles = [];
     const pathEntries = [];
+    const imageSources = [];
+    const htmlSources = extractHtmlImageSources(dt.getData("text/html") || "");
+    for (const source of htmlSources) {
+      if (/^(data:image\/|file:|https?:\/\/)/i.test(source)) imageSources.push(source);
+    }
+    const uriEntries = String(dt.getData("text/uri-list") || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+    for (const entry of uriEntries) {
+      if (/^file:/i.test(entry)) {
+        const filePath = fileUrlToPath(entry);
+        if (filePath && imageMimeForPath(filePath)) imageSources.push(entry);
+      } else if (/^https?:\/\//i.test(entry) && /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)(?:[?#].*)?$/i.test(entry)) {
+        imageSources.push(entry);
+      }
+    }
+    const absolutePaths = droppedPathCandidates(dt);
     const items = Array.from(dt.items || []);
     if (items.length) {
-      for (const item of items) {
+      for (const [index, item] of items.entries()) {
         if (item.kind !== "file") continue;
         const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
         const file = item.getAsFile();
         if (entry && entry.isDirectory) {
-          const dirPath = (file && file.path) || entry.fullPath?.replace(/^\//, "") || entry.name;
+          const dirPath = (file && file.path)
+            || matchingDroppedPath(absolutePaths, entry.name, index)
+            || entry.fullPath?.replace(/^\//, "")
+            || entry.name;
           if (dirPath) pathEntries.push({ kind: "folder", name: entry.name || dirPath, path: dirPath });
           continue;
         }
-        if (file && file.type && file.type.startsWith("image/")) {
+        if (file && isImageFile(file)) {
           imageFiles.push(file);
         } else if (file) {
-          pathEntries.push({ kind: "file", name: file.name, path: file.path || file.name });
+          pathEntries.push({
+            kind: "file",
+            name: file.name,
+            path: file.path || matchingDroppedPath(absolutePaths, file.name, index) || file.name
+          });
         }
       }
     } else {
-      for (const file of Array.from(dt.files || [])) {
-        if (file.type && file.type.startsWith("image/")) imageFiles.push(file);
-        else pathEntries.push({ kind: "file", name: file.name, path: file.path || file.name });
+      for (const [index, file] of Array.from(dt.files || []).entries()) {
+        if (isImageFile(file)) imageFiles.push(file);
+        else {
+          pathEntries.push({
+            kind: "file",
+            name: file.name,
+            path: file.path || matchingDroppedPath(absolutePaths, file.name, index) || file.name
+          });
+        }
       }
     }
 
-    if (!imageFiles.length && !pathEntries.length) {
-      const plain = (dt.getData("text/plain") || "").trim();
-      if (plain) pathEntries.push({ kind: "folder", name: plain.split(/[\\/]/).filter(Boolean).pop() || plain, path: plain });
+    if (imageFiles.length && imageSources.length) {
+      const imageFileNames = new Set(imageFiles.map((file) => String(file.name || "").toLowerCase()).filter(Boolean));
+      for (let index = imageSources.length - 1; index >= 0; index--) {
+        if (!/^file:/i.test(imageSources[index])) continue;
+        if (imageFileNames.has(attachmentNameFromPath(fileUrlToPath(imageSources[index])).toLowerCase())) {
+          imageSources.splice(index, 1);
+        }
+      }
+    }
+
+    const imagePathKeys = new Set(
+      imageSources
+        .filter((source) => /^file:/i.test(source))
+        .map((source) => fileUrlToPath(source).toLowerCase())
+        .filter(Boolean)
+    );
+    if (imagePathKeys.size) {
+      for (let index = pathEntries.length - 1; index >= 0; index--) {
+        if (imagePathKeys.has(String(pathEntries[index].path || "").toLowerCase())) pathEntries.splice(index, 1);
+      }
+    }
+
+    const plain = String(dt.getData("text/plain") || "").trim();
+    if (!imageFiles.length && !imageSources.length && !pathEntries.length) {
+      const plain = absolutePaths[0] || "";
+      if (plain && looksLikeAbsoluteDroppedPath(plain)) {
+        pathEntries.push({ kind: "folder", name: plain.split(/[\\/]/).filter(Boolean).pop() || plain, path: plain });
+      }
     }
 
     if (imageFiles.length) addImageFiles(imageFiles);
+    if (imageSources.length) trackAttachmentTask(addImageSources(imageSources, { showFailure: true }));
     if (pathEntries.length) addPathAttachments(pathEntries);
+    if (!imageFiles.length && !imageSources.length && !pathEntries.length && isAttachmentPlaceholder(plain)) {
+      showToast(t("imageReadFailed"), "danger", 2400);
+    }
     composer.focus();
   };
   for (const el of dropTargets) {

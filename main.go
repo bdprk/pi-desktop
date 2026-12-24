@@ -22,6 +22,11 @@ import (
 //go:embed preview
 var previewAssets embed.FS
 
+// appVersion is overridden at build time with:
+//
+//	-ldflags "-X main.appVersion=v1.2.3"
+var appVersion = "0.1.0"
+
 func main() {
 	if logFile, err := setupLogging(); err == nil && logFile != nil {
 		defer logFile.Close()
@@ -54,7 +59,7 @@ func main() {
 
 	server, err := bridge.New(bridge.Options{
 		Assets:  assets,
-		Version: "0.1.0",
+		Version: strings.TrimPrefix(strings.TrimPrefix(appVersion, "v"), "V"),
 	})
 	if err != nil {
 		slog.Error("start pi bridge", "error", err)
@@ -178,7 +183,13 @@ func setupLogging() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	handler := slog.NewTextHandler(io.MultiWriter(file, os.Stderr), &slog.HandlerOptions{Level: slog.LevelInfo})
+	// A windowsgui build has no valid standard streams. Keep stderr support for
+	// terminal launches, but never let an invalid handle break logging.
+	writers := []io.Writer{file}
+	if info, statErr := os.Stderr.Stat(); statErr == nil && info.Mode()&os.ModeCharDevice != 0 {
+		writers = append(writers, os.Stderr)
+	}
+	handler := slog.NewTextHandler(io.MultiWriter(writers...), &slog.HandlerOptions{Level: slog.LevelInfo})
 	slog.SetDefault(slog.New(handler))
 	return file, nil
 }

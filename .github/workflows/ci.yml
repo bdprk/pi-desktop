@@ -19,7 +19,12 @@ jobs:
           cache: true
 
       - name: Run tests
+        env:
+          PI_OFFLINE: "1"
         run: go test -count=1 ./...
 
       - name: Build
-        run: go build ./...
+        run: go build -trimpath -ldflags="-H=windowsgui" ./...
+
+      - name: Build Windows GUI executable
+        run: ./build.ps1 -Version 0.0.0-ci

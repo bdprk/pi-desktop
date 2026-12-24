@@ -31,7 +31,7 @@ func putSettings(t *testing.T, handler http.Handler, body string) *httptest.Resp
 }
 
 func TestSettingsShortcutsPartialUpdatesDeepMerge(t *testing.T) {
-	store := config.NewStore(t.TempDir())
+	store := config.NewStore(testTempDir(t))
 	handler := newSettingsTestServer(t, store).routes()
 
 	if rec := putSettings(t, handler, `{"shortcuts":{"newChat":"Ctrl+Alt+N"}}`); rec.Code != http.StatusOK {
@@ -57,7 +57,7 @@ func TestSettingsShortcutsPartialUpdatesDeepMerge(t *testing.T) {
 }
 
 func TestSettingsMCPExposureWriteFailureDoesNotPersist(t *testing.T) {
-	store := config.NewStore(t.TempDir())
+	store := config.NewStore(testTempDir(t))
 	const malformed = "{not-json"
 	if err := os.WriteFile(store.MCPPath(), []byte(malformed), 0o644); err != nil {
 		t.Fatalf("write mcp.json: %v", err)
@@ -85,7 +85,7 @@ func TestSettingsMCPExposureWriteFailureDoesNotPersist(t *testing.T) {
 }
 
 func TestSettingsMCPExposureSuccessUpdatesBothFiles(t *testing.T) {
-	store := config.NewStore(t.TempDir())
+	store := config.NewStore(testTempDir(t))
 	const mcpJSON = `{"mcpServers":{"alpha":{"command":"node","exposure":"codemode","toolExposure":{"read":"direct"}}}}`
 	if err := os.WriteFile(store.MCPPath(), []byte(mcpJSON), 0o644); err != nil {
 		t.Fatalf("write mcp.json: %v", err)
@@ -122,7 +122,7 @@ func TestSettingsMCPExposureSuccessUpdatesBothFiles(t *testing.T) {
 }
 
 func TestSettingsMCPExposureConcurrentKeepsFilesConsistent(t *testing.T) {
-	store := config.NewStore(t.TempDir())
+	store := config.NewStore(testTempDir(t))
 	if err := os.WriteFile(store.MCPPath(), []byte(`{"mcpServers":{"alpha":{"command":"node"}}}`), 0o644); err != nil {
 		t.Fatalf("write mcp.json: %v", err)
 	}
