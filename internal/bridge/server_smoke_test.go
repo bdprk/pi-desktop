@@ -17,8 +17,35 @@ import (
 
 	"github.com/bdprk/pi-desktop/internal/bridge"
 	"github.com/bdprk/pi-desktop/internal/config"
+	piresolve "github.com/bdprk/pi-desktop/internal/pi"
 	"github.com/bdprk/pi-desktop/internal/session"
 )
+
+const realPiTestEnv = "PI_DESKTOP_REAL_PI"
+
+// requireRealPi keeps tests that need a real local pi installation opt-in.
+// Ordinary CI has no pi CLI on PATH and must not fail because of that.
+func requireRealPi(t *testing.T) {
+	t.Helper()
+	if os.Getenv(realPiTestEnv) != "1" && os.Getenv("PI_DESKTOP_REAL_E2E") != "1" {
+		t.Skipf("set %s=1 to run tests that need the real pi CLI", realPiTestEnv)
+	}
+	if _, err := piresolve.ResolveExecutable(); err != nil {
+		t.Skipf("pi CLI is not available: %v", err)
+	}
+}
+
+func waitForCounter(t *testing.T, name string, counter *atomic.Int32, want int32) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if counter.Load() == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s=%d, want %d", name, counter.Load(), want)
+}
 
 func TestBridgeSmoke(t *testing.T) {
 	root := t.TempDir()
@@ -110,8 +137,19 @@ func TestBridgeSmoke(t *testing.T) {
 	if got := len(bootstrap["sessions"].([]any)); got != 1 {
 		t.Fatalf("sessions=%d want 1", got)
 	}
-	if pi, ok := bootstrap["pi"].(map[string]any); !ok || pi["found"] != true {
-		t.Fatalf("pi status=%v", bootstrap["pi"])
+	piInfo, ok := bootstrap["pi"].(map[string]any)
+	if !ok {
+		t.Fatalf("pi status missing: %v", bootstrap["pi"])
+	}
+	if _, err := piresolve.ResolveExecutable(); err == nil {
+		if piInfo["found"] != true {
+			t.Fatalf("pi status=%v, want found=true because pi is on PATH", piInfo)
+		}
+	} else {
+		if piInfo["found"] != false {
+			t.Fatalf("pi status=%v, want found=false because pi is not on PATH", piInfo)
+		}
+		t.Logf("pi CLI unavailable; smoke test continues without a real pi: %v", piInfo["error"])
 	}
 
 	status, heat := request("GET", "/api/heatmap?range=7", nil)
@@ -125,9 +163,10 @@ func TestBridgeSmoke(t *testing.T) {
 	}
 
 	status, _ = request("POST", "/api/window/restore", nil)
-	if status != 200 || restored.Load() != 1 {
-		t.Fatalf("window restore status=%d restored=%d", status, restored.Load())
+	if status != 200 {
+		t.Fatalf("window restore status=%d", status)
 	}
+	waitForCounter(t, "window restored", &restored, 1)
 
 	status, models := request("POST", "/api/models", map[string]any{"provider": "smoke", "id": "model-1", "name": "Smoke", "nativeThinking": true})
 	if status != 200 || models["ok"] != true {
@@ -154,9 +193,9 @@ func TestBridgeSmoke(t *testing.T) {
 			t.Fatalf("window %s status=%d payload=%v", action, status, payload)
 		}
 	}
-	if minimized.Load() != 1 || maximized.Load() != 1 || closed.Load() != 1 {
-		t.Fatalf("window callbacks min=%d max=%d close=%d", minimized.Load(), maximized.Load(), closed.Load())
-	}
+	waitForCounter(t, "window minimized", &minimized, 1)
+	waitForCounter(t, "window maximized", &maximized, 1)
+	waitForCounter(t, "window closed", &closed, 1)
 
 	resp, err := http.Get(base)
 	if err != nil {
@@ -195,6 +234,7 @@ func TestBridgeSmoke(t *testing.T) {
 }
 
 func TestRealBootstrap(t *testing.T) {
+	requireRealPi(t)
 	store, err := session.OpenDefaultStore()
 	if err != nil {
 		t.Skip(err)

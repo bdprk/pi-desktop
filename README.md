@@ -33,8 +33,8 @@ Pi Desktop is a standalone Windows desktop shell for the local `pi` CLI, built w
 go build -o pi-desktop.exe .
 ```
 
-Run `go test ./...` to run the test suite, or `go build ./...` to build all packages without producing the executable.
+Run `go test ./...` to run the test suite, or `go build ./...` to build all packages without producing the executable. Tests that need a real local `pi` CLI or real session data are opt-in: set `PI_DESKTOP_REAL_PI=1` before running them.
 
 ## CI
 
-Continuous integration runs on `windows-latest` and validates the build with `go test ./...` and `go build` (see `.github/workflows/ci.yml`).
+Continuous integration runs on `windows-latest` and validates the build with `go test ./...` and `go build ./...` (see `.github/workflows/ci.yml`).
