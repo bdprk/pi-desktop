@@ -6005,7 +6005,8 @@ function dispatchTurn(conversation, text, attachments = [], skills = [], preBase
     images: attachments.map((attachment) => ({ url: attachment.url, name: attachment.name })),
     pending: true
   };
-  turn.runToken = (conversation.runToken || 0) + 1;
+  conversation.runToken = (conversation.runToken || 0) + 1;
+  turn.runToken = conversation.runToken;
   conversation.turns.push(turn);
   conversation.running = true;
   conversation.cancelled = false;
