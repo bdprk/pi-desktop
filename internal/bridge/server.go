@@ -208,6 +208,7 @@ type ChatRequest struct {
 	Images         []map[string]any `json:"images"`
 	// StreamingBehavior is "steer" or "followUp" for /api/chat/send.
 	StreamingBehavior string `json:"streamingBehavior"`
+	SubmissionID      string `json:"submissionId"`
 	EntryID           string `json:"entryId"`
 	EntryIDAlt        string `json:"entry_id"`
 }
@@ -521,6 +522,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/chat/send", s.handleChatSend)
 	mux.HandleFunc("POST /api/chat/followup", s.handleChatFollowUp)
 	mux.HandleFunc("POST /api/chat/steer", s.handleChatSteer)
+	mux.HandleFunc("GET /api/chat/queue", s.handleChatQueueGet)
 	mux.HandleFunc("POST /api/chat/queue/clear", s.handleChatQueueClear)
 	mux.HandleFunc("POST /api/chat/abort", s.handleChatAbort)
 	mux.HandleFunc("POST /api/chat/fork", s.handleChatFork)
@@ -2271,6 +2273,9 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	if disposition == "" {
 		disposition = rawString(response.Raw, "data", "disposition")
 	}
+	if behavior != "" && disposition != "handled" {
+		publishChatSubmission(s.chat, client, info, message, req.Images, behavior, req.SubmissionID)
+	}
 	// A new conversation has no session id yet, so this is the first prompt.
 	// Kick off the real model-generated title immediately; it runs alongside
 	// the assistant reply and is pushed to the UI through title_updated.
@@ -2327,10 +2332,14 @@ func (s *Server) handleChatFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, err)
 		return
 	}
+	disposition := firstNonEmpty(response.Disposition, rawString(response.Raw, "data", "disposition"))
+	if disposition != "handled" {
+		publishChatSubmission(s.chat, client, info, message, req.Images, "followUp", req.SubmissionID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"accepted":    true,
-		"disposition": firstNonEmpty(response.Disposition, rawString(response.Raw, "data", "disposition")),
+		"disposition": disposition,
 		"sessionId":   info.SessionID,
 		"sessionPath": info.SessionPath,
 		"running":     s.chat.RunningFor(client),
@@ -2352,13 +2361,14 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "message is required")
 		return
 	}
-	client, _, err := s.chat.ClientFor(req)
+	client, info, err := s.chat.ClientFor(req)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	payload := map[string]any{"type": "steer", "message": message}
-	if !s.chat.RunningFor(client) {
+	running := s.chat.RunningFor(client)
+	if !running {
 		// A standalone steer command only queues a message; it does not start
 		// a run when the session is idle. Use prompt semantics instead so the
 		// message is never stranded in the queue.
@@ -2372,11 +2382,86 @@ func (s *Server) handleChatSteer(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, err)
 		return
 	}
+	disposition := firstNonEmpty(response.Disposition, rawString(response.Raw, "data", "disposition"))
+	if disposition != "handled" {
+		publishChatSubmission(s.chat, client, info, message, req.Images, "steer", req.SubmissionID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"queued":      true,
-		"disposition": firstNonEmpty(response.Disposition, rawString(response.Raw, "data", "disposition")),
+		"disposition": disposition,
 		"running":     s.chat.RunningFor(client),
+	})
+}
+
+func publishChatSubmission(manager *chatManager, client piRPCClient, info chatSessionInfo, message string, images []map[string]any, behavior, submissionID string) {
+	if manager == nil || client == nil {
+		return
+	}
+	kind := behavior
+	if kind != "steer" && kind != "followUp" {
+		return
+	}
+	sessionID := info.SessionID
+	sessionPath := info.SessionPath
+	manager.mu.Lock()
+	if state := manager.sessionByClientLocked(client); state != nil {
+		if sessionID == "" {
+			sessionID = state.sessionID
+		}
+		if sessionPath == "" {
+			sessionPath = state.sessionPath
+		}
+	}
+	manager.mu.Unlock()
+	payload := map[string]any{
+		"type":              "chat_submission",
+		"submissionId":      submissionID,
+		"kind":              kind,
+		"streamingBehavior": behavior,
+		"message":           message,
+		"sessionId":         sessionID,
+		"sessionPath":       sessionPath,
+		"at":                time.Now(),
+	}
+	if len(images) > 0 {
+		payload["images"] = images
+	}
+	data, err := json.Marshal(payload)
+	if err == nil {
+		manager.publish(data)
+	}
+}
+
+func (s *Server) handleChatQueueGet(w http.ResponseWriter, r *http.Request) {
+	var req ChatRequest
+	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	client, _, err := s.chat.ClientFor(req)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	steering := []string{}
+	followUp := []string{}
+	if response, commandErr := s.chat.Command(client, map[string]any{"type": "get_queue"}, 8*time.Second); commandErr == nil {
+		if list := rawStringSlice(response.Raw, "data", "steering"); list != nil {
+			steering = list
+		} else if list := rawStringSlice(response.Raw, "steering"); list != nil {
+			steering = list
+		}
+		if list := rawStringSlice(response.Raw, "data", "followUp"); list != nil {
+			followUp = list
+		} else if list := rawStringSlice(response.Raw, "followUp"); list != nil {
+			followUp = list
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"steering": nonNilStrings(steering),
+		"followUp": nonNilStrings(followUp),
 	})
 }
 
