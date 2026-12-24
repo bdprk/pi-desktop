@@ -240,6 +240,7 @@ const STRINGS = {
   forkFailed: ["Fork 失败：{message}", "Fork failed: {message}"],
   sendFailed: ["发送失败：{message}", "Send failed: {message}"],
   abortFailed: ["中断失败：{message}", "Abort failed: {message}"],
+  sessionDetailFailed: ["加载会话详情失败：{message}", "Failed to load session detail: {message}"],
   streamUnavailable: ["聊天事件流不可用", "Chat event stream unavailable"],
   extensionUiReplyFailed: ["扩展交互回传失败：{message}", "Extension UI reply failed: {message}"],
   extensionUiCancelled: ["已取消扩展交互", "Extension prompt cancelled"],
@@ -3902,6 +3903,9 @@ async function loadSessionDetail(conversation) {
     if (!detail || typeof detail !== "object") return;
     if (detail.cwd || detail.projectPath) conversation.cwd = String(detail.cwd || detail.projectPath);
     if (detail.repoRoot) conversation.repoRoot = String(detail.repoRoot);
+    conversation.detailHasMore = Boolean(detail.hasMore);
+    conversation.detailNextBefore = String(detail.nextBefore || "");
+    conversation.detailTotalTurns = Number(detail.totalTurnCount) || 0;
     applyContextMetrics(conversation, detail);
     if (!Array.isArray(detail.contextBreakdown)) conversation.contextBreakdown = [];
     if (Array.isArray(detail.turns) && !conversation.running) {
@@ -3920,8 +3924,10 @@ async function loadSessionDetail(conversation) {
       renderTopbar();
       renderContextPopover();
     }
-  } catch {
-    // Session history is best-effort; keep the local state available.
+  } catch (error) {
+    if (!conversation.turns.length) {
+      showToast(t("sessionDetailFailed", { message: error?.message || String(error) }), "danger", 3000);
+    }
   } finally {
     sessionDetailRequests.delete(conversation.id);
   }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -201,14 +202,89 @@ func TestSessionDetailReturnsRealContextUsage(t *testing.T) {
 	if payload.TotalTokens != 3800 {
 		t.Fatalf("totalTokens = %d, want 3800", payload.TotalTokens)
 	}
-	if math.Abs(payload.ContextPct-3.8) > 0.0001 {
-		t.Fatalf("contextPct = %v, want 3.8", payload.ContextPct)
+	if payload.ContextTokens != 3700 {
+		t.Fatalf("contextTokens = %d, want 3700", payload.ContextTokens)
+	}
+	if payload.ContextWindow != 100000 {
+		t.Fatalf("contextWindow = %d, want 100000", payload.ContextWindow)
+	}
+	if math.Abs(payload.ContextPct-3.7) > 0.0001 {
+		t.Fatalf("contextPct = %v, want 3.7", payload.ContextPct)
 	}
 	if math.Abs(payload.CacheHit-81.08) > 0.0001 {
 		t.Fatalf("cacheHit = %v, want 81.08", payload.CacheHit)
 	}
 	if len(payload.Turns) != 2 {
 		t.Fatalf("turns = %d, want 2", len(payload.Turns))
+	}
+}
+
+func TestSessionDetailPaginatesTurns(t *testing.T) {
+	root := t.TempDir()
+	sessionsDir := filepath.Join(root, "sessions")
+	projectDir := filepath.Join(root, "project")
+	agentDir := filepath.Join(root, "agent")
+	for _, path := range []string{projectDir, agentDir} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := "99999999-9999-7999-8999-999999999999"
+	filePath := filepath.Join(sessionsDir, "project", "session.jsonl")
+	now := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	lines := []string{
+		sessionTestLine("session", map[string]any{
+			"version": 3, "id": id, "timestamp": now.Format(time.RFC3339Nano), "cwd": projectDir,
+		}),
+	}
+	for i := 0; i < 25; i++ {
+		userID := fmt.Sprintf("u%d", i+1)
+		assistantID := fmt.Sprintf("a%d", i+1)
+		lines = append(lines,
+			sessionTestMessageLine(userID, id, "user", fmt.Sprintf("question %d", i+1), now.Add(time.Duration(i*2)*time.Second), "", "", nil),
+			sessionTestMessageLine(assistantID, userID, "assistant", fmt.Sprintf("answer %d", i+1), now.Add(time.Duration(i*2+1)*time.Second), "model-a", "test", nil),
+		)
+	}
+	writeTestSessionLines(t, filePath, lines...)
+	store, err := session.NewStore(session.StoreOptions{SessionsDir: sessionsDir})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	if err := store.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	server := &Server{config: config.NewStore(agentDir), sessions: store}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/detail?id="+url.QueryEscape(id)+"&limit=5", nil)
+	rec := httptest.NewRecorder()
+	server.handleSessionDetail(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload sessionDetailResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if len(payload.Turns) != 5 {
+		t.Fatalf("turns = %d, want 5", len(payload.Turns))
+	}
+	if payload.TotalTurnCount != 25 || !payload.HasMore || payload.NextBefore == "" {
+		t.Fatalf("pagination metadata = %+v", payload)
+	}
+	if payload.Turns[0].User != "question 21" || payload.Turns[4].User != "question 25" {
+		t.Fatalf("wrong page: first=%q last=%q", payload.Turns[0].User, payload.Turns[4].User)
+	}
+
+	nextReq := httptest.NewRequest(http.MethodGet, "/api/sessions/detail?id="+url.QueryEscape(id)+"&limit=5&before="+url.QueryEscape(payload.NextBefore), nil)
+	nextRec := httptest.NewRecorder()
+	server.handleSessionDetail(nextRec, nextReq)
+	var nextPayload sessionDetailResponse
+	if err := json.Unmarshal(nextRec.Body.Bytes(), &nextPayload); err != nil {
+		t.Fatalf("decode next detail: %v", err)
+	}
+	if len(nextPayload.Turns) != 5 || nextPayload.Turns[4].User != "question 20" {
+		t.Fatalf("next page: len=%d last=%q", len(nextPayload.Turns), nextPayload.Turns[len(nextPayload.Turns)-1].User)
 	}
 }
 
