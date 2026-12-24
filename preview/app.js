@@ -202,6 +202,10 @@ const STRINGS = {
   ctxOther: ["其他", "Other"],
   ctxCache: ["缓存命中率", "Cache hit rate"],
   ctxTotal: ["总 Token", "Total tokens"],
+  ctxUsed: ["已用", "Used"],
+  ctxRemaining: ["剩余空间", "Remaining"],
+  ctxBreakdownEstimated: ["上下文构成（估算）", "Context breakdown (estimated)"],
+  model: ["模型", "Model"],
   projectEmpty: ["暂无归属会话", "No sessions in this project"],
   projectSessionCount: ["{count} 个会话", "{count} sessions"],
   runningTool: ["正在执行 {tool}…", "Running {tool}…"],
@@ -211,6 +215,8 @@ const STRINGS = {
   thinkingHigh: ["高", "High"],
   thinkingUltra: ["极高", "Ultra"],
   chooseModel: ["选择模型", "Choose model"],
+  searchModels: ["搜索模型…", "Search models…"],
+  noModels: ["暂无可用模型", "No models available"],
   thinkingLevel: ["思考程度", "Thinking level"],
   noThinking: ["当前模型不支持思考程度调节", "This model does not support thinking levels"],
   chooseSkills: ["选择 Skills（可多选）", "Choose skills (multi-select)"],
@@ -241,6 +247,7 @@ const STRINGS = {
   sendFailed: ["发送失败：{message}", "Send failed: {message}"],
   abortFailed: ["中断失败：{message}", "Abort failed: {message}"],
   sessionDetailFailed: ["加载会话详情失败：{message}", "Failed to load session detail: {message}"],
+  loadEarlier: ["载入更早消息", "Load earlier messages"],
   streamUnavailable: ["聊天事件流不可用", "Chat event stream unavailable"],
   extensionUiReplyFailed: ["扩展交互回传失败：{message}", "Extension UI reply failed: {message}"],
   extensionUiCancelled: ["已取消扩展交互", "Extension prompt cancelled"],
@@ -736,7 +743,11 @@ function extractContextMetrics(raw = {}, explicitUsage = null, fallbackContextWi
   );
   const contextWindow = finiteNumber(root.contextWindow, contextUsage.contextWindow, usage.contextWindow)
     ?? (Number(fallbackContextWindow) || null);
-  const contextTokens = finiteNumber(root.contextTokens, contextUsage.tokens, usage.contextTokens);
+  let contextTokens = finiteNumber(root.contextTokens, contextUsage.tokens, usage.contextTokens);
+  if (contextTokens == null) {
+    const computedContext = [input, cacheRead, cacheWrite].reduce((sum, value) => sum + (value || 0), 0);
+    if (computedContext > 0) contextTokens = computedContext;
+  }
   if (contextPct == null && contextWindow > 0) {
     const usedTokens = contextTokens ?? totalTokens;
     if (usedTokens != null) contextPct = (usedTokens / contextWindow) * 100;
@@ -755,6 +766,7 @@ function extractContextMetrics(raw = {}, explicitUsage = null, fallbackContextWi
     contextPct: contextPct == null ? null : clampPercent(contextPct),
     cacheHit: cacheHit == null ? null : clampPercent(cacheHit),
     totalTokens: totalTokens == null ? null : Math.max(0, totalTokens),
+    contextTokens: contextTokens == null ? null : Math.max(0, contextTokens),
     contextWindow: contextWindow || 0,
     contextBreakdown: normalizeContextBreakdown(root.contextBreakdown)
       ?? normalizeContextBreakdown(usage.contextBreakdown)
@@ -774,10 +786,13 @@ function applyContextMetrics(conversation, raw = {}, explicitUsage = null, fallb
     conversation.totalTokens = metrics.totalTokens;
     conversation.metrics.totalTok = fmtTok(metrics.totalTokens);
   }
+  if (metrics.contextTokens != null) {
+    conversation.contextTokens = metrics.contextTokens;
+  }
   if (metrics.contextWindow > 0) {
     conversation.contextWindow = metrics.contextWindow;
-  } else if (metrics.totalTokens > 0 && metrics.contextPct > 0) {
-    conversation.contextWindow = Math.round(metrics.totalTokens / (metrics.contextPct / 100));
+  } else if (metrics.contextTokens > 0 && metrics.contextPct > 0) {
+    conversation.contextWindow = Math.round(metrics.contextTokens / (metrics.contextPct / 100));
   }
   if (metrics.contextBreakdown != null) conversation.contextBreakdown = metrics.contextBreakdown;
   return metrics;
@@ -925,7 +940,10 @@ function normalizeConversation(raw = {}, index = 0) {
     contextBreakdown: context.contextBreakdown || [],
     cacheHit: context.cacheHit ?? 0,
     totalTokens: context.totalTokens ?? 0,
+    contextTokens: context.contextTokens ?? 0,
     contextWindow: context.contextWindow || 0,
+    model: String(raw.model || ""),
+    provider: String(raw.provider || ""),
     metrics: {
       ttft: rawMetrics.ttft || raw.ttft || "0.0s",
       tps: rawMetrics.tps || raw.tps || "0 token/s",
@@ -1194,6 +1212,7 @@ function ensureState() {
   state.conversations = Array.isArray(state.conversations) ? state.conversations.map(normalizeConversation) : [];
   state.models = Array.isArray(state.models) ? state.models.map(normalizeModel) : [];
   state.modelIndex = state.models.length ? Math.min(state.modelIndex, state.models.length - 1) : 0;
+  applySavedModelSelection();
   state.mcpServers = normalizeMcpServers(state.mcpServers || []);
   state.extensions = normalizeExtensions(state.extensions || []);
   state.allSkills = applySkillEnabledOverrides(normalizeSkills(state.allSkills || []));
@@ -1261,7 +1280,10 @@ function makeNewConversation() {
     contextBreakdown: [],
     cacheHit: 0,
     totalTokens: 0,
+    contextTokens: 0,
     contextWindow: 0,
+    model: "",
+    provider: "",
     metrics: { ttft: "0.0s", tps: "0 token/s", totalTok: "0 tok", cache: "0%" },
     turns: [],
     files: []
@@ -1297,6 +1319,8 @@ function loadLocalPrefs() {
       if (saved[key] !== undefined) state[key] = saved[key];
     }
     state._savedShortcutKeys = saved.shortcuts && typeof saved.shortcuts === "object" ? saved.shortcuts : {};
+    state._savedModelKey = typeof saved.modelKey === "string" ? saved.modelKey : "";
+    state._savedModelEfforts = saved.modelEfforts && typeof saved.modelEfforts === "object" ? saved.modelEfforts : {};
   } catch {
     // Ignore a corrupt local preview cache.
   }
@@ -1319,7 +1343,9 @@ function persistPrefs() {
       worktreeEnabled: state.worktreeEnabled,
       authModeIndex: state.authModeIndex,
       version: state.version,
-      shortcuts
+      shortcuts,
+      modelKey: chatModelRef(),
+      modelEfforts: Object.fromEntries(state.models.map((model) => [modelRefOf(model), model.effortIdx]))
     }));
   } catch {
     // Local preview can still run with in-memory state.
@@ -1472,8 +1498,8 @@ async function bootstrap() {
       loadSettingsFromServer();
       loadModels().catch(() => {});
       void loadSessionsWhenReady();
-      const firstHistory = state.conversations.find((item) => !item.archived && item.sessionId) || state.conversations.find((item) => item.sessionId);
-      if (firstHistory) void loadSessionDetail(firstHistory);
+      const activeHistory = activeConv();
+      if (activeHistory?.sessionId) void loadSessionDetail(activeHistory);
       renderSettingsBadge();
       return;
     } catch (error) {
@@ -1500,8 +1526,8 @@ async function loadSessionsWhenReady(maxAttempts = 40) {
           if (projects) state.projects = projects.map(normalizeProject);
           ensureState();
           renderAll();
-          const firstHistory = state.conversations.find((item) => !item.archived && item.sessionId) || state.conversations.find((item) => item.sessionId);
-          if (firstHistory) void loadSessionDetail(firstHistory);
+          const activeHistory = activeConv();
+          if (activeHistory?.sessionId) void loadSessionDetail(activeHistory);
         }
         return;
       }
@@ -1522,6 +1548,7 @@ async function loadModels() {
       state.models = models;
       state.modelIndex = Math.min(state.modelIndex, models.length - 1);
       state.modelsLoadedFromApi = true;
+      applySavedModelSelection();
       renderModelMenu();
       if (state.activeSettingTab === "models") renderSettingsPane();
     }
@@ -1784,8 +1811,13 @@ function renderTopbar() {
   $("convTitle").textContent = conversation.title || t("newChat");
   $("convProjectPill").textContent = project ? project.name : t("noProject");
   const metrics = conversation.metrics || {};
-  $("metricSpeed").textContent = `TTFT ${metrics.ttft || "0.0s"} · ${metrics.tps || "0 token/s"}`;
-  $("metricCache").textContent = `${metrics.totalTok || "0 tok"} · ${t("cacheHit")} ${metrics.cache || "0%"}`;
+  const hasTtft = metrics.ttft && metrics.ttft !== "0.0s" && metrics.ttft !== "—";
+  const hasTps = metrics.tps && metrics.tps !== "0 token/s" && metrics.tps !== "— token/s";
+  $("metricSpeed").textContent = hasTtft || hasTps
+    ? `TTFT ${hasTtft ? metrics.ttft : "—"} · ${hasTps ? metrics.tps : "— token/s"}`
+    : "TTFT — · — token/s";
+  const totalTokens = Number(conversation.totalTokens) || 0;
+  $("metricCache").textContent = `${totalTokens > 0 ? fmtTok(totalTokens) : "—"} · ${t("cacheHit")} ${Number(conversation.cacheHit) > 0 ? formatPercent(conversation.cacheHit) : "—"}`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2135,6 +2167,17 @@ function renderMessages() {
     document.body.appendChild(dotPreview);
   }
   const totalTurns = conversation.turns.length;
+  if (conversation.detailHasMore && conversation.detailNextBefore) {
+    const earlier = document.createElement("button");
+    earlier.type = "button";
+    earlier.className = "load-earlier-btn";
+    earlier.textContent = t("loadEarlier");
+    earlier.onclick = () => {
+      earlier.disabled = true;
+      void loadEarlierTurns(conversation);
+    };
+    inner.appendChild(earlier);
+  }
 
   conversation.turns.forEach((turn, index) => {
     const dot = document.createElement("span");
@@ -2632,6 +2675,31 @@ function updateContextRing(conversation) {
   }
 }
 
+function estimateContextParts(conversation) {
+  const used = Math.max(0, Number(conversation.contextTokens) || 0);
+  let messageChars = 0;
+  let toolChars = 0;
+  for (const turn of conversation.turns || []) {
+    messageChars += String(turn.user || "").length + String(turn.reply || "").length + String(turn.thinking || "").length;
+    for (const tool of turn.tools || []) {
+      const args = tool.args && typeof tool.args === "object" ? JSON.stringify(tool.args) : String(tool.cmd || "");
+      toolChars += args.length + String(tool.output || "").length;
+    }
+  }
+  const messageTokens = Math.ceil(messageChars / 3.4);
+  const toolTokens = Math.ceil(toolChars / 3.4);
+  const total = used || messageTokens + toolTokens;
+  const otherTokens = Math.max(0, total - messageTokens - toolTokens);
+  return {
+    used: total,
+    parts: [
+      { key: "messages", label: t("ctxMessages"), tokens: messageTokens, color: "#1084fe" },
+      { key: "tools", label: t("ctxTools"), tokens: toolTokens, color: "#009957" },
+      { key: "other", label: t("ctxOther"), tokens: otherTokens, color: "#9ca3af" }
+    ]
+  };
+}
+
 function renderContextPopover() {
   const popover = $("ctxPopover");
   const hoverTip = $("ctxHoverTip");
@@ -2639,16 +2707,25 @@ function renderContextPopover() {
   if (!conversation) return;
   const ctxPct = clampPercent(conversation.contextPct);
   const cacheHit = clampPercent(conversation.cacheHit);
-  const totalTokens = Math.max(0, Number(conversation.totalTokens) || 0);
+  const contextWindow = Math.max(0, Number(conversation.contextWindow) || 0);
+  const estimate = estimateContextParts(conversation);
+  const usedTokens = estimate.used;
+  const remaining = contextWindow > 0 ? Math.max(0, contextWindow - usedTokens) : 0;
+  const model = state.models[state.modelIndex] || state.models[0];
+  const modelLabel = model ? modelDisplayName(model) : (conversation.model || "");
   updateContextRing(conversation);
+
   if (hoverTip) {
     hoverTip.innerHTML = `
-      <div class="ctx-tip-row"><span>${t("ctxWindow")}</span><span class="ctx-tip-val">${formatPercent(ctxPct)}</span></div>
-      <div class="ctx-tip-row"><span>${t("ctxCache")}</span><span class="ctx-tip-val">${formatPercent(cacheHit)}</span></div>`;
+      <div class="ctx-tip-title">${t("ctxWindow")} · ${formatPercent(ctxPct)}</div>
+      <div class="ctx-tip-row"><span>${t("ctxUsed")}</span><span class="ctx-tip-val">${fmtTok(usedTokens)}${contextWindow ? ` / ${fmtTok(contextWindow)}` : ""}</span></div>
+      <div class="ctx-tip-row"><span>${t("ctxRemaining")}</span><span class="ctx-tip-val">${contextWindow ? fmtTok(remaining) : "—"}</span></div>
+      <div class="ctx-tip-row"><span>${t("ctxCache")}</span><span class="ctx-tip-val">${formatPercent(cacheHit)}</span></div>
+      ${modelLabel ? `<div class="ctx-tip-row"><span>${t("model")}</span><span class="ctx-tip-val">${escapeHtml(modelLabel)}</span></div>` : ""}`;
   }
   if (!popover) return;
-  const breakdown = Array.isArray(conversation.contextBreakdown) ? conversation.contextBreakdown : [];
-  const hasBreakdown = breakdown.length > 0;
+
+  let breakdown = Array.isArray(conversation.contextBreakdown) ? conversation.contextBreakdown : [];
   const labelMap = {
     "消息": "ctxMessages",
     "工具": "ctxTools",
@@ -2657,25 +2734,35 @@ function renderContextPopover() {
     "记忆 (memlog)": "ctxMemory",
     "其他": "ctxOther"
   };
-  const barHtml = hasBreakdown
-    ? breakdown.map((part) => `<div style="width:${clampPercent(part.pct)}%;background:${escapeAttr(part.color || "var(--accent)")}"></div>`).join("")
-    : `<div style="width:${ctxPct}%;background:var(--accent)"></div>`;
+  if (!breakdown.length) {
+    breakdown = estimate.parts.map((part) => ({
+      label: part.label,
+      pct: usedTokens > 0 ? (part.tokens / usedTokens) * 100 : 0,
+      color: part.color,
+      tokens: part.tokens
+    }));
+  }
+  const barHtml = breakdown.map((part) => `<div style="width:${clampPercent(part.pct)}%;background:${escapeAttr(part.color || "var(--accent)")}"></div>`).join("");
   popover.innerHTML = `
-    <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:600">
-      <span>${t("ctxWindow")}</span><span style="font-family:var(--mono)">${formatPercent(ctxPct)}</span>
+    <div class="ctx-popover-head">
+      <div>
+        <div class="ctx-popover-title">${t("ctxWindow")}</div>
+        <div class="ctx-popover-sub">${contextWindow ? `${fmtTok(usedTokens)} / ${fmtTok(contextWindow)}` : fmtTok(usedTokens)}</div>
+      </div>
+      <div class="ctx-popover-pct">${formatPercent(ctxPct)}</div>
     </div>
     <div class="ctx-bar">${barHtml}</div>
-    ${hasBreakdown ? breakdown.map((part) => `
+    <div class="ctx-breakdown-title">${t("ctxBreakdownEstimated")}</div>
+    ${breakdown.map((part) => `
       <div class="ctx-row">
-        <span><i class="ctx-dot" style="background:${escapeAttr(part.color || "var(--accent)")}"></i>${escapeHtml(t(labelMap[part.label] || part.label))}</span>
-        <span style="font-family:var(--mono)">${formatPercent(part.pct)}</span>
-      </div>`).join("") : ""}
-    <div class="ctx-row" style="border-top:1px solid var(--hairline);margin-top:6px;padding-top:6px">
-      <span>${t("ctxTotal")}</span><span style="font-family:var(--mono)">${fmtTok(totalTokens)}</span>
-    </div>
-    <div class="ctx-row" style="color:var(--ink)">
-      <span>${t("ctxCache")}</span><span style="font-family:var(--mono);font-weight:600">${formatPercent(cacheHit)}</span>
-    </div>`;
+        <span><i class="ctx-dot" style="background:${escapeAttr(part.color || "var(--accent)")}"></i>${escapeHtml(labelMap[part.label] ? t(labelMap[part.label]) : part.label)}</span>
+        <span style="font-family:var(--mono)">${part.tokens != null ? fmtTok(part.tokens) : formatPercent(part.pct)}</span>
+      </div>`).join("")}
+    <div class="ctx-divider"></div>
+    <div class="ctx-row"><span>${t("ctxRemaining")}</span><span style="font-family:var(--mono)">${contextWindow ? fmtTok(remaining) : "—"}</span></div>
+    <div class="ctx-row"><span>${t("ctxTotal")}</span><span style="font-family:var(--mono)">${fmtTok(Math.max(0, Number(conversation.totalTokens) || 0))}</span></div>
+    <div class="ctx-row ctx-row-strong"><span>${t("ctxCache")}</span><span style="font-family:var(--mono)">${formatPercent(cacheHit)}</span></div>
+    ${modelLabel ? `<div class="ctx-row"><span>${t("model")}</span><span style="font-family:var(--mono)">${escapeHtml(modelLabel)}</span></div>` : ""}`;
 }
 
 function renderRightPanel() {
@@ -3014,56 +3101,154 @@ function effortLabel(value) {
   return map[value] || value;
 }
 
+function modelRefOf(entry) {
+  if (!entry) return "";
+  const id = String(entry.id || "");
+  if (id.includes("/") || !entry.provider) return id;
+  return `${entry.provider}/${id}`;
+}
+
+function modelDisplayName(entry) {
+  return String(entry?.name || entry?.id || "");
+}
+
+function modelContextLabel(entry) {
+  const window = Number(entry?.contextWindow) || 0;
+  return window > 0 ? `${fmtTok(window)} ctx` : "";
+}
+
+function applySavedModelSelection() {
+  if (!state.models.length) {
+    state.modelIndex = 0;
+    return;
+  }
+  const savedKey = String(state._savedModelKey || "");
+  if (savedKey) {
+    const index = state.models.findIndex((entry) => modelRefOf(entry) === savedKey || String(entry.id) === savedKey);
+    if (index >= 0) state.modelIndex = index;
+  }
+  state.modelIndex = Math.max(0, Math.min(state.modelIndex, state.models.length - 1));
+  const savedEfforts = state._savedModelEfforts && typeof state._savedModelEfforts === "object"
+    ? state._savedModelEfforts
+    : {};
+  for (const entry of state.models) {
+    const index = Number(savedEfforts[modelRefOf(entry)]);
+    if (Number.isInteger(index) && Array.isArray(entry.efforts) && entry.efforts.length) {
+      entry.effortIdx = Math.max(0, Math.min(index, entry.efforts.length - 1));
+    }
+  }
+}
+
+function renderModelList(query = "") {
+  const list = $("modelList");
+  if (!list) return;
+  const needle = String(query || "").trim().toLowerCase();
+  const groups = new Map();
+  state.models.forEach((entry, index) => {
+    const provider = String(entry.provider || "custom");
+    const haystack = `${modelDisplayName(entry)} ${entry.id || ""} ${provider}`.toLowerCase();
+    if (needle && !haystack.includes(needle)) return;
+    if (!groups.has(provider)) groups.set(provider, []);
+    groups.get(provider).push({ entry, index });
+  });
+  if (!groups.size) {
+    list.innerHTML = `<div class="model-empty">${t("noModels")}</div>`;
+    return;
+  }
+  let html = "";
+  for (const [provider, items] of groups) {
+    html += `<div class="model-group-title"><span>${escapeHtml(provider)}</span><span>${items.length}</span></div>`;
+    html += items.map(({ entry, index }) => {
+      const selected = index === state.modelIndex;
+      const ctx = modelContextLabel(entry);
+      return `<button type="button" class="model-row${selected ? " selected" : ""}" data-model-index="${index}">
+        <span class="model-row-main">
+          <span class="model-row-name">${escapeHtml(modelDisplayName(entry))}${entry.nativeThink ? `<span class="inline-badge">${t("nativeThinking")}</span>` : ""}</span>
+          <span class="model-row-sub">${escapeHtml(modelRefOf(entry) || entry.id || "")}${ctx ? ` · ${escapeHtml(ctx)}` : ""}</span>
+        </span>
+        <span class="model-row-check">${selected ? "✓" : ""}</span>
+      </button>`;
+    }).join("");
+  }
+  list.innerHTML = html;
+  list.querySelectorAll("[data-model-index]").forEach((button) => {
+    button.onclick = () => {
+      const index = Number(button.dataset.modelIndex);
+      if (!Number.isInteger(index) || !state.models[index]) return;
+      state.modelIndex = index;
+      persistPrefs();
+      renderModelMenu();
+      $("modelPopover").hidden = true;
+    };
+  });
+}
+
+function renderModelEffortFooter(model) {
+  const footer = $("modelEffortFooter");
+  if (!footer || !model) return;
+  const efforts = Array.isArray(model.efforts) ? model.efforts : [];
+  if (!efforts.length) {
+    footer.innerHTML = `<div class="model-effort-empty">${t("noThinking")}</div>`;
+    return;
+  }
+  const current = Math.max(0, Math.min(Number(model.effortIdx) || 0, efforts.length - 1));
+  footer.innerHTML = `
+    <div class="model-effort-head">
+      <span>${t("thinkingLevel")}</span>
+    </div>
+    <div class="effort-segments">
+      ${efforts.map((effort, index) => `<button type="button" class="effort-segment${index === current ? " active" : ""}" data-effort-index="${index}">${escapeHtml(effortLabel(effort))}</button>`).join("")}
+    </div>`;
+  footer.querySelectorAll("[data-effort-index]").forEach((button) => {
+    button.onclick = () => {
+      const index = Number(button.dataset.effortIndex);
+      if (!Number.isInteger(index)) return;
+      model.effortIdx = Math.max(0, Math.min(index, efforts.length - 1));
+      const label = effortLabel(efforts[model.effortIdx]);
+      footer.querySelectorAll(".effort-segment").forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === model.effortIdx));
+      $("modelLabel").textContent = `${model.id} · ${label}`;
+      persistPrefs();
+    };
+  });
+}
+
 function renderModelMenu() {
   const popover = $("modelPopover");
   if (!popover) return;
   const model = state.models[state.modelIndex] || state.models[0];
-  if (!model) return;
-  const efforts = Array.isArray(model.efforts) ? model.efforts : [];
-  const labelText = efforts.length ? `${model.id} · ${effortLabel(efforts[model.effortIdx] || efforts[0])}` : model.id;
-  $("modelLabel").textContent = labelText;
-  popover.innerHTML = `<div style="font-size:11.5px;font-weight:600;color:var(--muted);padding:2px 6px 6px">${t("chooseModel")}</div>`;
-  const list = document.createElement("div");
-  list.style.maxHeight = "190px";
-  list.style.overflowY = "auto";
-  state.models.forEach((entry, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "nav-item";
-    button.innerHTML = `
-      <span style="min-width:0;display:flex;align-items:center;gap:6px">
-        <span style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(entry.name || entry.id)}</span>
-        ${entry.nativeThink ? `<span class="inline-badge">${t("nativeThinking")}</span>` : ""}
-      </span>
-      <span style="color:var(--accent);font-weight:600">${index === state.modelIndex ? "✓" : ""}</span>`;
-    button.onclick = () => {
-      state.modelIndex = index;
-      renderModelMenu();
-    };
-    list.appendChild(button);
-  });
-  popover.appendChild(list);
-  const effortBox = document.createElement("div");
-  effortBox.className = "effort-box";
-  if (efforts.length) {
-    effortBox.innerHTML = `
-      <div style="display:flex;justify-content:space-between;font-size:12px">
-        <span style="color:var(--muted)">${t("thinkingLevel")}</span>
-        <span id="effortCurLabel" style="font-weight:600;color:var(--accent)">${escapeHtml(effortLabel(efforts[model.effortIdx] || efforts[0]))}</span>
-      </div>
-      <input class="effort-slider" type="range" min="0" max="${efforts.length - 1}" step="1" value="${Math.min(model.effortIdx, efforts.length - 1)}" />
-      <div class="effort-labels">${efforts.map((effort) => `<span>${escapeHtml(effortLabel(effort))}</span>`).join("")}</div>`;
-    effortBox.querySelector("input").oninput = (event) => {
-      model.effortIdx = Number(event.target.value);
-      const lbl = effortLabel(efforts[model.effortIdx] || efforts[0]);
-      const curLbl = effortBox.querySelector("#effortCurLabel");
-      if (curLbl) curLbl.textContent = lbl;
-      $("modelLabel").textContent = `${model.id} · ${lbl}`;
-    };
-  } else {
-    effortBox.innerHTML = `<div style="font-size:11.5px;color:var(--muted-dim);text-align:center">${t("noThinking")}</div>`;
+  $("modelLabel").textContent = model
+    ? `${model.id}${Array.isArray(model.efforts) && model.efforts.length ? ` · ${effortLabel(model.efforts[model.effortIdx] || model.efforts[0])}` : ""}`
+    : t("noModels");
+  if (!model) {
+    popover.innerHTML = `<div class="model-empty">${t("noModels")}</div>`;
+    return;
   }
-  popover.appendChild(effortBox);
+  popover.innerHTML = `
+    <div class="model-menu-head">
+      <span>${t("chooseModel")}</span>
+      <span class="model-menu-count">${state.models.length}</span>
+    </div>
+    <label class="model-search">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="modelSearchInput" type="text" autocomplete="off" spellcheck="false" placeholder="${t("searchModels")}" />
+    </label>
+    <div id="modelList" class="model-list"></div>
+    <div id="modelEffortFooter" class="model-effort-footer"></div>`;
+  const search = $("modelSearchInput");
+  if (search) {
+    search.oninput = () => renderModelList(search.value);
+    search.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        popover.hidden = true;
+      } else if (event.key === "Enter") {
+        const first = popover.querySelector("[data-model-index]");
+        if (first) first.click();
+      }
+    };
+    if (!popover.hidden) setTimeout(() => search.focus(), 0);
+  }
+  renderModelList(search?.value || "");
+  renderModelEffortFooter(model);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -3896,13 +4081,15 @@ async function testMcpConnection(index) {
 
 async function loadSessionDetail(conversation) {
   if (!conversation || !conversation.sessionId || !state.backendOnline) return;
-  if (sessionDetailRequests.has(conversation.id)) return;
-  sessionDetailRequests.add(conversation.id);
+  if (sessionDetailRequests.get(conversation.id) === conversation) return;
+  sessionDetailRequests.set(conversation.id, conversation);
   try {
     const detail = await API.request(`/api/sessions/detail?id=${encodeURIComponent(conversation.sessionId)}`, { timeout: 8000 });
     if (!detail || typeof detail !== "object") return;
     if (detail.cwd || detail.projectPath) conversation.cwd = String(detail.cwd || detail.projectPath);
     if (detail.repoRoot) conversation.repoRoot = String(detail.repoRoot);
+    if (detail.model) conversation.model = String(detail.model);
+    if (detail.provider) conversation.provider = String(detail.provider);
     conversation.detailHasMore = Boolean(detail.hasMore);
     conversation.detailNextBefore = String(detail.nextBefore || "");
     conversation.detailTotalTurns = Number(detail.totalTurnCount) || 0;
@@ -3929,7 +4116,29 @@ async function loadSessionDetail(conversation) {
       showToast(t("sessionDetailFailed", { message: error?.message || String(error) }), "danger", 3000);
     }
   } finally {
-    sessionDetailRequests.delete(conversation.id);
+    if (sessionDetailRequests.get(conversation.id) === conversation) {
+      sessionDetailRequests.delete(conversation.id);
+    }
+  }
+}
+
+async function loadEarlierTurns(conversation) {
+  if (!conversation || !conversation.sessionId || !conversation.detailNextBefore || !state.backendOnline) return;
+  try {
+    const detail = await API.request(
+      `/api/sessions/detail?id=${encodeURIComponent(conversation.sessionId)}&limit=20&before=${encodeURIComponent(conversation.detailNextBefore)}`,
+      { timeout: 15000 }
+    );
+    const older = Array.isArray(detail?.turns) ? detail.turns.map((turn, index) => normalizeTurn({ ...turn, id: turn.id || `older_${index + 1}` }, index)) : [];
+    conversation.turns = [...older, ...conversation.turns];
+    conversation.detailHasMore = Boolean(detail?.hasMore);
+    conversation.detailNextBefore = String(detail?.nextBefore || "");
+    if (conversation.id === state.activeConvId) {
+      renderMessages();
+      renderTopbar();
+    }
+  } catch (error) {
+    showToast(t("sessionDetailFailed", { message: error?.message || String(error) }), "danger", 3000);
   }
 }
 
@@ -4290,7 +4499,7 @@ const ICON_MAX = `<svg class="icon" viewBox="0 0 24 24"><rect x="5" y="5" width=
 const ICON_RESTORE = `<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="7" width="12" height="12" rx="1.5"/><path d="M8 7V5a1.5 1.5 0 0 1 1.5-1.5H18a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 18 15h-2"/></svg>`;
 
 let activeRun = null;
-const sessionDetailRequests = new Set();
+const sessionDetailRequests = new Map();
 let chatEventSource = null;
 let chatStreamPromise = null;
 let chatStreamReady = false;
@@ -5072,11 +5281,10 @@ function handleWorkspaceDiff(event) {
   conversation.lastWorkspaceRoot = rootDir;
   // Only refresh workspace-level files here; turn.files is computed from
   // baseline-vs-after snapshots so unchanged workspace diffs never leak into a turn.
-  if (!activeRun || activeRun.conversationId !== conversation.id) {
-    conversation.files = files;
-  }
+  conversation.workspaceFiles = files;
   if (conversation.id === state.activeConvId && state.rightTab !== "review") {
-    if (!files.some((file) => file.path === state.activeFilePath)) state.activeFilePath = files[0]?.path || null;
+    const visibleFiles = collectConvFiles(conversation);
+    if (!visibleFiles.some((file) => file.path === state.activeFilePath)) state.activeFilePath = visibleFiles[0]?.path || null;
     renderRightPanel();
   }
 }
@@ -6324,6 +6532,9 @@ function runSearch() {
     return;
   }
   const seq = ++searchState.seq;
+  // Show local conversation/project matches immediately; memlog results are
+  // merged in when the async search returns.
+  renderSearchResults(query, null);
   searchState.timer = setTimeout(async () => {
     const memlog = await searchMemlog(query);
     if (seq !== searchState.seq) return;
@@ -6349,6 +6560,7 @@ function bindEvents() {
   $("btnWinMin").onclick = () => windowAction("minimize");
   $("btnWinMax").onclick = () => windowAction("maximize");
   $("btnWinClose").onclick = () => windowAction("close");
+  if ($("btnTopSearch")) $("btnTopSearch").onclick = () => openSearch();
 
   $("btnNewChat").onclick = () => newChat();
   $("btnSortProjects").onclick = () => {
@@ -6421,7 +6633,11 @@ function bindEvents() {
   $("btnModelPicker").onclick = (event) => {
     event.stopPropagation();
     closePopovers("modelPopover");
+    renderModelMenu();
     $("modelPopover").hidden = !$("modelPopover").hidden;
+    if (!$("modelPopover").hidden) {
+      setTimeout(() => $("modelSearchInput")?.focus(), 0);
+    }
   };
   $("btnSkillsWand").onclick = (event) => {
     event.stopPropagation();
