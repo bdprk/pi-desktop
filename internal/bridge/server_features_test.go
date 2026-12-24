@@ -21,7 +21,7 @@ import (
 )
 
 func TestEnsureSyncsPiStateAndPublishesStarted(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	sessionsDir := filepath.Join(root, "sessions")
 	projectDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
@@ -138,7 +138,7 @@ func TestEnsureSyncsPiStateAndPublishesStarted(t *testing.T) {
 }
 
 func TestSessionDetailReturnsRealContextUsage(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	sessionsDir := filepath.Join(root, "sessions")
 	projectDir := filepath.Join(root, "project")
 	agentDir := filepath.Join(root, "agent")
@@ -221,7 +221,7 @@ func TestSessionDetailReturnsRealContextUsage(t *testing.T) {
 }
 
 func TestSessionDetailPaginatesTurns(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	sessionsDir := filepath.Join(root, "sessions")
 	projectDir := filepath.Join(root, "project")
 	agentDir := filepath.Join(root, "agent")
@@ -290,7 +290,7 @@ func TestSessionDetailPaginatesTurns(t *testing.T) {
 }
 
 func TestSessionDetailRejectsUnknownBeforeCursor(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	sessionsDir := filepath.Join(root, "sessions")
 	projectDir := filepath.Join(root, "project")
 	agentDir := filepath.Join(root, "agent")
@@ -342,7 +342,7 @@ func TestSessionDetailRejectsUnknownBeforeCursor(t *testing.T) {
 }
 
 func TestSessionActionMoveAndAssignProjectPersist(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	sessionsDir := filepath.Join(root, "sessions")
 	alpha := filepath.Join(root, "alpha")
 	gamma := filepath.Join(root, "gamma")

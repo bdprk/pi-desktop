@@ -18,7 +18,7 @@ import (
 // CLI being installed.
 func fakeScript(t *testing.T, content string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testTempDir(t)
 	name := "fakepi"
 	if runtime.GOOS == "windows" {
 		name += ".cmd"

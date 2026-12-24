@@ -13,7 +13,7 @@ func TestWorkspaceDiffAggregatesTrackedAndUntrackedChanges(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
-	repo := t.TempDir()
+	repo := testTempDir(t)
 	runTestGit(t, repo, "init")
 	runTestGit(t, repo, "config", "user.email", "bridge-test@example.invalid")
 	runTestGit(t, repo, "config", "user.name", "Bridge Test")
@@ -65,13 +65,13 @@ func TestWorkspaceDiffAggregatesTrackedAndUntrackedChanges(t *testing.T) {
 }
 
 func TestWorkspaceDiffRejectsNonGitDirectory(t *testing.T) {
-	if _, err := workspaceDiff(context.Background(), t.TempDir()); err == nil {
+	if _, err := workspaceDiff(context.Background(), testTempDir(t)); err == nil {
 		t.Fatal("workspaceDiff succeeded for a non-Git directory")
 	}
 }
 
 func TestBuildUntrackedChangeSkipsPatchForLargeFile(t *testing.T) {
-	repo := t.TempDir()
+	repo := testTempDir(t)
 	path := "huge.txt"
 	content := strings.Repeat("line\n", maxWorkspacePatchBytes/4)
 	if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0o644); err != nil {

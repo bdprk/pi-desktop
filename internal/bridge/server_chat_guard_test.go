@@ -12,7 +12,7 @@ import (
 )
 
 func TestChatSteerAbortRequireExplicitSession(t *testing.T) {
-	root := t.TempDir()
+	root := testTempDir(t)
 	manager := newChatManager(context.Background(), &Server{})
 	defer manager.Close()
 	client := newScriptedRPCClient()
