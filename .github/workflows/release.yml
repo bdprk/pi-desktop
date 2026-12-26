@@ -36,10 +36,50 @@ jobs:
           $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
           if ($subsystem -ne 2) { throw "expected WINDOWS_GUI subsystem, got $subsystem" }
 
+      - name: Bundle memlog engine (best effort)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          try {
+            $headers = @{ "User-Agent" = "pi-desktop-release"; "Accept" = "application/vnd.github+json" }
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/bdprk/memlog/releases/latest" -Headers $headers
+            $asset = $release.assets | Where-Object { $_.name -match "memlog-windows-x64" } | Select-Object -First 1
+            if (-not $asset) {
+              Write-Host "No memlog windows asset in the latest memlog release; skipping bundle."
+              exit 0
+            }
+            $zip = Join-Path $env:RUNNER_TEMP "memlog-windows.zip"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+            $extract = Join-Path $env:RUNNER_TEMP "memlog-pkg"
+            Expand-Archive -Path $zip -DestinationPath $extract -Force
+            $exe = Get-ChildItem -Path $extract -Recurse -Filter "memlog.exe" | Select-Object -First 1
+            if (-not $exe) {
+              Write-Host "memlog.exe not found inside $($asset.name); skipping bundle."
+              exit 0
+            }
+            Copy-Item -LiteralPath $exe.FullName -Destination "memlog.exe" -Force
+            Write-Host "Bundled memlog.exe from asset $($asset.name)"
+          }
+          catch {
+            Write-Host "memlog bundle skipped (best effort): $($_.Exception.Message)"
+          }
+
       - name: Publish release
+        if: hashFiles('memlog.exe') == ''
         uses: softprops/action-gh-release@v2
         with:
           files: pi-desktop.exe
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish release with memlog engine
+        if: hashFiles('memlog.exe') != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            pi-desktop.exe
+            memlog.exe
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

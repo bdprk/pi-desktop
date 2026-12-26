@@ -271,6 +271,25 @@ func (m *Memlog) Sleep(mode string) error {
 	return err
 }
 
+// sleepJSON is the structured output of `memlog sleep --json` (memlog >= the
+// 2026-12 engine). Counters are also parsed from plain text as a fallback for
+// older builds.
+type sleepJSON struct {
+	Mode    string `json:"mode"`
+	Indexed int64  `json:"indexed"`
+	Stale   int64  `json:"stale"`
+	Issues  int64  `json:"issues"`
+}
+
+func parseSleepJSON(stdout string) (sleepJSON, bool) {
+	payload := bytes.TrimPrefix([]byte(strings.TrimSpace(stdout)), []byte{0xEF, 0xBB, 0xBF})
+	var parsed sleepJSON
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		return sleepJSON{}, false
+	}
+	return parsed, true
+}
+
 // SleepReport runs a sleep pass and returns its parsed counters.
 func (m *Memlog) SleepReport(mode string) (SleepReport, error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
@@ -282,7 +301,12 @@ func (m *Memlog) SleepReport(mode string) (SleepReport, error) {
 	default:
 		return SleepReport{}, fmt.Errorf("invalid memlog sleep mode %q (want shallow or deep)", mode)
 	}
-	args := []string{"sleep"}
+	// Sleep takes locks inside the l1/l2 layout; make sure a freshly created
+	// data directory is initialized first (init is idempotent).
+	if err := m.Init(); err != nil {
+		return SleepReport{}, err
+	}
+	args := []string{"sleep", "--json"}
 	if mode == "deep" {
 		args = append(args, "--deep")
 	}
@@ -290,6 +314,14 @@ func (m *Memlog) SleepReport(mode string) (SleepReport, error) {
 	if err != nil {
 		return SleepReport{}, err
 	}
+	if parsed, ok := parseSleepJSON(stdout); ok {
+		report := SleepReport{Mode: mode, Indexed: parsed.Indexed, Stale: parsed.Stale, Issues: parsed.Issues}
+		if strings.TrimSpace(parsed.Mode) != "" {
+			report.Mode = strings.TrimSpace(parsed.Mode)
+		}
+		return report, nil
+	}
+	// Fallback: older memlog builds print plain text counters.
 	report := SleepReport{Mode: mode}
 	text := strings.TrimSpace(stdout)
 	if mode == "deep" {
@@ -323,6 +355,11 @@ func (m *Memlog) IngestCount(sessionsDir string) (int64, error) {
 	}
 	if _, err := os.Stat(source); err != nil {
 		return 0, fmt.Errorf("memlog ingest source not found: %s: %w", source, err)
+	}
+	// Ingest acquires locks inside the data directory layout; initialize a
+	// fresh directory first (init is idempotent) or the lock file is missing.
+	if err := m.Init(); err != nil {
+		return 0, err
 	}
 	stdout, _, err := m.run("ingest", "--source", source)
 	if err != nil {

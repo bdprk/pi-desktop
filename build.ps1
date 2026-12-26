@@ -1,6 +1,7 @@
 param(
     [string]$Version = "",
-    [string]$Output = "pi-desktop.exe"
+    [string]$Output = "pi-desktop.exe",
+    [string]$MemlogExe = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,6 +43,33 @@ try {
     }
     Write-Host "PE subsystem: $subsystem ($subsystemName)"
     if ($subsystem -ne 2) { throw "expected WINDOWS_GUI subsystem (2), got $subsystem" }
+
+    # Bundle the memlog long-term-memory engine next to pi-desktop.exe so the
+    # app picks it up automatically (lookup order: MEMLOG_EXE env, next to the
+    # pi-desktop binary, PATH). Source order: -MemlogExe, $env:MEMLOG_EXE,
+    # sibling ..\memlog\memlog.exe, existing memlog.exe in the output folder.
+    $memlogCandidates = @()
+    if ($MemlogExe) { $memlogCandidates += $MemlogExe }
+    if ($env:MEMLOG_EXE) { $memlogCandidates += $env:MEMLOG_EXE }
+    $memlogCandidates += (Join-Path $root "..\memlog\memlog.exe")
+    if ($outDir) { $memlogCandidates += (Join-Path $outDir "memlog.exe") }
+    $memlogSource = $memlogCandidates |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+        Select-Object -First 1
+    if ($memlogSource) {
+        $memlogSource = [System.IO.Path]::GetFullPath($memlogSource)
+        $memlogTarget = Join-Path $outDir "memlog.exe"
+        if ($memlogSource -ne $memlogTarget) {
+            Copy-Item -LiteralPath $memlogSource -Destination $memlogTarget -Force
+            Write-Host "Bundled memlog engine: $memlogSource -> $memlogTarget"
+        }
+        else {
+            Write-Host "memlog engine already bundled: $memlogTarget"
+        }
+    }
+    else {
+        Write-Warning "memlog.exe not found; long-term memory search stays unavailable until memlog.exe is placed next to pi-desktop.exe"
+    }
     Write-Host "Built: $full"
 } finally {
     Pop-Location
