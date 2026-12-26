@@ -87,6 +87,7 @@ const STRINGS = {
   archivedToast: ["会话已归档", "Conversation archived"],
   restoredToast: ["会话已恢复", "Conversation restored"],
   deletedToast: ["会话已删除", "Conversation deleted"],
+  deleteAllArchivedConfirm: ["删除全部 {count} 条已归档会话？此操作不可撤销。", "Delete all {count} archived conversations? This cannot be undone."],
   renamePrompt: ["重命名对话", "Rename conversation"],
   rename: ["重命名", "Rename"],
   pin: ["置顶", "Pin"],
@@ -601,7 +602,32 @@ function showToast(message, type = "info", duration = 2200) {
   while (stack.children.length > 4) stack.firstElementChild.remove();
 }
 
+// Dialogs are queued so at most one overlay is ever on screen. Stacking
+// confirm dialogs (e.g. "delete all archived" firing one per row) used to
+// multiply the dimming overlay until the app looked like a black screen.
+const dialogQueue = [];
+let dialogActive = false;
+
 function openDialog(options = {}) {
+  return new Promise((resolve) => {
+    dialogQueue.push({ options, resolve });
+    pumpDialogQueue();
+  });
+}
+
+function pumpDialogQueue() {
+  if (dialogActive) return;
+  const next = dialogQueue.shift();
+  if (!next) return;
+  dialogActive = true;
+  renderDialog(next.options).then((value) => {
+    dialogActive = false;
+    next.resolve(value);
+    pumpDialogQueue();
+  });
+}
+
+function renderDialog(options = {}) {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "dialog-overlay";
@@ -3842,8 +3868,14 @@ function renderModelList(query = "") {
       if (!Number.isInteger(index) || !state.models[index]) return;
       state.modelIndex = index;
       persistPrefs();
-      renderModelMenu();
-      $("modelPopover").hidden = true;
+      // Keep the picker open so the thinking level of the newly picked model
+      // can be chosen in the same pass; choosing a level (or closing) is the
+      // confirm step. Models without effort levels close immediately.
+      renderModelList($("modelSearchInput")?.value || "");
+      renderModelEffortFooter(state.models[index]);
+      updateModelTriggerLabel();
+      const efforts = Array.isArray(state.models[index].efforts) ? state.models[index].efforts : [];
+      if (!efforts.length) $("modelPopover").hidden = true;
     };
   });
 }
@@ -3869,21 +3901,30 @@ function renderModelEffortFooter(model) {
       const index = Number(button.dataset.effortIndex);
       if (!Number.isInteger(index)) return;
       model.effortIdx = Math.max(0, Math.min(index, efforts.length - 1));
-      const label = effortLabel(efforts[model.effortIdx]);
       footer.querySelectorAll(".effort-segment").forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === model.effortIdx));
-      $("modelLabel").textContent = `${model.id} · ${label}`;
+      updateModelTriggerLabel();
       persistPrefs();
+      // Picking the level confirms model + thinking level together: close the
+      // picker so there is no need to reopen it for a second choice.
+      $("modelPopover").hidden = true;
     };
   });
+}
+
+function updateModelTriggerLabel() {
+  const label = $("modelLabel");
+  if (!label) return;
+  const model = state.models[state.modelIndex] || state.models[0];
+  label.textContent = model
+    ? `${model.id}${Array.isArray(model.efforts) && model.efforts.length ? ` · ${effortLabel(model.efforts[model.effortIdx] || model.efforts[0])}` : ""}`
+    : t("noModels");
 }
 
 function renderModelMenu() {
   const popover = $("modelPopover");
   if (!popover) return;
   const model = state.models[state.modelIndex] || state.models[0];
-  $("modelLabel").textContent = model
-    ? `${model.id}${Array.isArray(model.efforts) && model.efforts.length ? ` · ${effortLabel(model.efforts[model.effortIdx] || model.efforts[0])}` : ""}`
-    : t("noModels");
+  updateModelTriggerLabel();
   if (!model) {
     popover.innerHTML = `<div class="model-empty">${t("noModels")}</div>`;
     return;
@@ -4513,9 +4554,20 @@ function renderSettingsPane() {
     }
     const deleteAllBtn = $("btnDeleteAllArchived");
     if (deleteAllBtn) {
-      deleteAllBtn.onclick = () => {
+      deleteAllBtn.onclick = async () => {
         const ids = state.conversations.filter((c) => c.archived).map((c) => c.id);
-        for (const id of ids) deleteConversationById(id);
+        if (!ids.length) return;
+        // One confirm for the whole batch; previously this fired one dialog
+        // per conversation and the stacked overlays blacked out the window.
+        const confirmed = await openDialog({
+          title: t("delete"),
+          message: t("deleteAllArchivedConfirm", { count: ids.length })
+        });
+        if (!confirmed) return;
+        for (const id of ids) removeConversation(id);
+        renderAll();
+        renderSettingsPane();
+        showToast(t("deletedToast"), "info", 1500);
       };
     }
     pane.querySelectorAll("[data-restore]").forEach((button) => {
@@ -4922,15 +4974,12 @@ function restoreConversation(id) {
   showToast(t("restoredToast"), "success", 1500);
 }
 
-async function deleteConversationById(id) {
-  const conversation = state.conversations.find((item) => item.id === id);
-  if (!conversation) return;
-  const confirmed = await openDialog({
-    title: t("delete"),
-    message: `${t("delete")} “${conversation.title}”?`
-  });
-  if (!confirmed) return;
-  state.conversations = state.conversations.filter((item) => item.id !== id);
+// Removes one conversation from state and asks the backend to delete it.
+// Callers own rendering/toasts so batch flows can confirm once and render once.
+function removeConversation(id) {
+  const index = state.conversations.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const [conversation] = state.conversations.splice(index, 1);
   if (state.activeConvId === id) {
     const next = state.conversations.find((item) => !item.archived);
     if (next) state.activeConvId = next.id;
@@ -4944,6 +4993,18 @@ async function deleteConversationById(id) {
     if (successor?.projectId) state.activeProjectId = successor.projectId;
   }
   sessionAction("delete", { sessionId: conversation.sessionId || id });
+  return conversation;
+}
+
+async function deleteConversationById(id) {
+  const conversation = state.conversations.find((item) => item.id === id);
+  if (!conversation) return;
+  const confirmed = await openDialog({
+    title: t("delete"),
+    message: `${t("delete")} “${conversation.title}”?`
+  });
+  if (!confirmed) return;
+  removeConversation(id);
   renderAll();
   renderSettingsPane();
   showToast(t("deletedToast"), "info", 1500);
@@ -7938,6 +7999,16 @@ async function searchMemlog(query) {
   }
 }
 
+function memlogHitTitle(hit) {
+  if (hit.title || hit.conversationId) return hit.title || hit.conversationId;
+  const root = String(hit.project_root || "").replace(/[\\/]+$/, "");
+  if (root) {
+    const parts = root.split(/[\\/]/);
+    return parts[parts.length - 1] || root;
+  }
+  return hit.session_id || t("searchMemlog");
+}
+
 function renderSearchResults(query, memlogResults) {
   const container = $("searchResults");
   const needle = query.toLowerCase();
@@ -7992,7 +8063,7 @@ function renderSearchResults(query, memlogResults) {
         results.push({ type: "memlog", hit });
         return `<button class="search-result" type="button" data-result="${results.length - 1}">
           <span class="search-result-main">
-            <span class="search-result-title">${escapeHtml(hit.title || hit.conversationId || t("searchMemlog"))}</span>
+            <span class="search-result-title">${escapeHtml(memlogHitTitle(hit))}</span>
             <span class="search-result-sub">${escapeHtml(hit.snippet || "")}</span>
           </span>
           <span class="search-result-kind">memlog</span>
@@ -8030,7 +8101,7 @@ function activateSearchResult(result) {
   } else if (result.type === "memlog") {
     const hit = result.hit;
     const conversation = state.conversations.find((item) =>
-      item.id === hit.conversationId || item.id === hit.id || item.title === hit.title
+      item.id === hit.conversationId || item.id === hit.id || item.sessionId === hit.session_id || item.title === hit.title
     );
     if (conversation) {
       selectConversation(conversation.id);
