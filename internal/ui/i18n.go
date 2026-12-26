@@ -106,7 +106,7 @@ var phrases = map[string]localizedPhrase{
 	"projectName":               {"项目名称", "Project Name"},
 	"projectPath":               {"源文件夹（绝对路径）", "Source Folder (Absolute Path)"},
 	"projectNamePlaceholder":    {"例如：memlog", "e.g. memlog"},
-	"projectPathPlaceholder":    {"例如：D:\\用户\\trevv\\桌面\\memlog", "e.g. D:\\Users\\trevv\\Desktop\\memlog"},
+	"projectPathPlaceholder":    {"例如：D:\\Projects\\my-app", "e.g. D:\\Projects\\my-app"},
 	"createProject":             {"创建项目", "Create Project"},
 	"noPinned":                  {"暂无置顶对话", "No pinned conversations"},
 	"noProjects":                {"暂无项目", "No projects"},

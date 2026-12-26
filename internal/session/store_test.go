@@ -807,7 +807,7 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestProjectFolderHelper(t *testing.T) {
-	got := projectFolder(`D:\用户\trevv\桌面\demo`)
+	got := projectFolder(`D:\demo\app`)
 	if !strings.HasPrefix(got, "--") || !strings.HasSuffix(got, "--") {
 		t.Fatalf("projectFolder = %q", got)
 	}

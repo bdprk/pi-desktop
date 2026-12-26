@@ -17,16 +17,48 @@ import (
 )
 
 const (
-	// DefaultMemlogExecutable is the native memlog binary shipped on this machine.
-	DefaultMemlogExecutable = `D:\用户\trevv\桌面\memlog\memlog.exe`
-
-	// MemlogExeEnv overrides the memlog executable path (useful for tests).
+	// MemlogExeEnv overrides the memlog executable path.
 	MemlogExeEnv = "MEMLOG_EXE"
+
+	// MemlogExeName is the executable name looked up next to the running
+	// pi-desktop binary and on PATH.
+	MemlogExeName = "memlog.exe"
 
 	// createNoWindow is the Windows CreateProcess flag that prevents a console
 	// window from flashing when a child process starts.
 	createNoWindow = 0x08000000
 )
+
+// ResolveMemlogExecutable locates the memlog binary without any hardcoded,
+// machine-specific paths. Lookup order:
+//
+//  1. the MEMLOG_EXE environment variable;
+//  2. memlog.exe shipped next to the running pi-desktop executable;
+//  3. memlog / memlog.exe on PATH.
+//
+// It returns "" when memlog is not installed; callers then degrade gracefully
+// and report the memory feature as unavailable.
+func ResolveMemlogExecutable() string {
+	if exe := strings.TrimSpace(os.Getenv(MemlogExeEnv)); exe != "" {
+		return expandTilde(exe)
+	}
+	if self, err := os.Executable(); err == nil {
+		if candidate := filepath.Join(filepath.Dir(self), MemlogExeName); isRegularFile(candidate) {
+			return candidate
+		}
+	}
+	for _, name := range []string{"memlog", MemlogExeName} {
+		if path, err := exec.LookPath(name); err == nil && strings.TrimSpace(path) != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
 
 // SearchHit is one memlog search result.
 type SearchHit struct {
@@ -59,15 +91,11 @@ type Memlog struct {
 	Timeout time.Duration
 }
 
-// NewMemlog creates a memlog client for dataDir. The executable defaults to
-// DefaultMemlogExecutable, overridable through MEMLOG_EXE.
+// NewMemlog creates a memlog client for dataDir. The executable is resolved
+// via ResolveMemlogExecutable (MEMLOG_EXE env, next to this binary, PATH).
 func NewMemlog(dataDir string) *Memlog {
-	exe := strings.TrimSpace(os.Getenv(MemlogExeEnv))
-	if exe == "" {
-		exe = DefaultMemlogExecutable
-	}
 	return &Memlog{
-		ExePath: expandTilde(exe),
+		ExePath: ResolveMemlogExecutable(),
 		DataDir: strings.TrimSpace(dataDir),
 		Timeout: 5 * time.Minute,
 	}
@@ -91,7 +119,9 @@ func DefaultMemlog() *Memlog {
 	return NewMemlog("")
 }
 
-// MemlogFromStore uses the memlogDataDir and enabled flag from desktop settings.
+// MemlogFromStore uses the memlogDataDir, memlogExe and enabled flag from
+// desktop settings. An explicit memlogExe in settings wins over the automatic
+// lookup performed by NewMemlog.
 func MemlogFromStore(store *Store) (*Memlog, error) {
 	settings, err := store.LoadDesktopSettings()
 	if err != nil {
@@ -101,7 +131,11 @@ func MemlogFromStore(store *Store) (*Memlog, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = store.MemlogDataDir()
 	}
-	return NewMemlog(dataDir), nil
+	client := NewMemlog(dataDir)
+	if exe := strings.TrimSpace(settings.MemlogExe); exe != "" {
+		client.ExePath = expandTilde(exe)
+	}
+	return client, nil
 }
 
 // Available reports whether the configured memlog executable exists.

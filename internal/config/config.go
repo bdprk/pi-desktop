@@ -1715,13 +1715,17 @@ func (s *Store) ListSkills() ([]SkillInfo, error) {
 // DesktopSettings is the desktop-only preference file. It is intentionally
 // separate from pi's settings.json.
 type DesktopSettings struct {
-	Theme          string            `json:"theme"`
-	Language       string            `json:"language"`
-	ToolPreset     string            `json:"toolPreset"`
-	Codemode       bool              `json:"codemode"`
-	MCPExposure    string            `json:"mcpExposure"`
-	MemlogEnabled  bool              `json:"memlogEnabled"`
-	MemlogDataDir  string            `json:"memlogDataDir,omitempty"`
+	Theme         string `json:"theme"`
+	Language      string `json:"language"`
+	ToolPreset    string `json:"toolPreset"`
+	Codemode      bool   `json:"codemode"`
+	MCPExposure   string `json:"mcpExposure"`
+	MemlogEnabled bool   `json:"memlogEnabled"`
+	MemlogDataDir string `json:"memlogDataDir,omitempty"`
+	// MemlogExe optionally pins the memlog binary location. When empty the
+	// executable is auto-detected (MEMLOG_EXE env, next to pi-desktop.exe,
+	// or PATH).
+	MemlogExe      string            `json:"memlogExe,omitempty"`
 	Shortcuts      map[string]string `json:"shortcuts"`
 	SparkleEnabled bool              `json:"sparkleEnabled"`
 	AutoUpdate     bool              `json:"autoUpdate"`
@@ -1753,6 +1757,7 @@ func (d *DesktopSettings) UnmarshalJSON(data []byte) error {
 		MemlogEnabled   *bool             `json:"memlogEnabled"`
 		Memlog          *bool             `json:"memlog"`
 		MemlogDataDir   *string           `json:"memlogDataDir"`
+		MemlogExe       *string           `json:"memlogExe"`
 		Shortcuts       map[string]string `json:"shortcuts"`
 		SparkleEnabled  *bool             `json:"sparkleEnabled"`
 		AutoUpdate      *bool             `json:"autoUpdate"`
@@ -1786,6 +1791,9 @@ func (d *DesktopSettings) UnmarshalJSON(data []byte) error {
 	}
 	if w.MemlogDataDir != nil {
 		settings.MemlogDataDir = *w.MemlogDataDir
+	}
+	if w.MemlogExe != nil {
+		settings.MemlogExe = *w.MemlogExe
 	}
 	if w.Shortcuts != nil {
 		settings.Shortcuts = w.Shortcuts
