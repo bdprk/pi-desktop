@@ -38,6 +38,8 @@ const STRINGS = {
   apiBadge: ["API", "API"],
   localBadge: ["LOCAL", "LOCAL"],
   searchPlaceholder: ["搜索对话、项目与 memlog…", "Search conversations, projects and memlog…"],
+  clear: ["清空", "Clear"],
+  skillsSearch: ["搜索技能…", "Search skills…"],
   searchConversations: ["对话", "Conversations"],
   searchProjects: ["项目", "Projects"],
   searchMemlog: ["memlog 记忆", "Memlog memory"],
@@ -69,6 +71,7 @@ const STRINGS = {
   steerHint: ["Ctrl+Enter / Enter 立即插话", "Ctrl+Enter / Enter to steer"],
   queueHint: ["点「排队」Follow-up", "Click Queue for follow-up"],
   queueSend: ["排队发送", "Queue follow-up"],
+  queueShort: ["排队", "Queue"],
   queueSteer: ["立即发送", "Steer"],
   queueEdit: ["拉回编辑", "Edit"],
   queueUp: ["上移", "Move up"],
@@ -3197,10 +3200,10 @@ function renderSkills() {
   popover.innerHTML = `
     <div class="skills-pop-head">
       <span class="skills-pop-title">Skills${count > 0 ? ` · ${count}` : ""}</span>
-      ${count > 0 ? `<button type="button" class="skills-pop-clear" id="btnClearSkills">${t("clear") || "清空"}</button>` : ""}
+      ${count > 0 ? `<button type="button" class="skills-pop-clear" id="btnClearSkills">${escapeHtml(t("clear"))}</button>` : ""}
     </div>
     <div class="skills-pop-search-wrap">
-      <input id="skillsSearchInput" class="skills-pop-search" type="text" placeholder="${escapeAttr(t("search") || "搜索技能...")}" value="${escapeAttr(state.skillsSearchQuery || "")}" autocomplete="off" />
+      <input id="skillsSearchInput" class="skills-pop-search" type="text" placeholder="${escapeAttr(t("skillsSearch"))}" value="${escapeAttr(state.skillsSearchQuery || "")}" autocomplete="off" />
     </div>
     <div class="skills-pop-list" id="skillsPopList"></div>`;
   const clearBtn = popover.querySelector("#btnClearSkills");
