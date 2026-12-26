@@ -547,8 +547,9 @@ func TestProjectTrustStore(t *testing.T) {
 }
 
 func TestMemlogIntegrationWithRealProcess(t *testing.T) {
-	if _, err := os.Stat(DefaultMemlogExecutable); err != nil {
-		t.Skipf("memlog executable not available: %v", err)
+	exe := ResolveMemlogExecutable()
+	if exe == "" {
+		t.Skipf("memlog executable not found (set %s or place memlog.exe next to the test binary)", MemlogExeEnv)
 	}
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "memlog-data")
@@ -561,7 +562,7 @@ func TestMemlogIntegrationWithRealProcess(t *testing.T) {
 		`{"type":"message","id":"m2","timestamp":"2026-12-23T00:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"memlog 支持中文 Bigram Trigram 检索"}]}}`,
 	}, "\n")+"\n")
 
-	memlog := NewMemlogWithExecutable(DefaultMemlogExecutable, dataDir)
+	memlog := NewMemlogWithExecutable(exe, dataDir)
 	memlog.Timeout = 2 * time.Minute
 	if err := memlog.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -584,7 +585,10 @@ func TestMemlogIntegrationWithRealProcess(t *testing.T) {
 	if len(hits) == 0 {
 		t.Fatalf("Search returned no hits")
 	}
-	if hits[0].SessionID != "cfg-test-session" || hits[0].ProjectRoot != projectRoot {
+	// memlog normalizes project roots to forward slashes; compare canonically.
+	wantRoot := strings.ReplaceAll(projectRoot, "\\", "/")
+	gotRoot := strings.ReplaceAll(hits[0].ProjectRoot, "\\", "/")
+	if hits[0].SessionID != "cfg-test-session" || gotRoot != wantRoot {
 		t.Fatalf("unexpected hit: %#v", hits[0])
 	}
 	if _, err := memlog.Search("  ", "", 5); err == nil {

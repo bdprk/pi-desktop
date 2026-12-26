@@ -161,8 +161,8 @@ func NewApp(locale string) *App {
 			{Name: "workers-best-practices", Selected: false},
 		},
 		projects: []projectItem{
-			{Name: "memlog", Path: `D:\用户\trevv\桌面\memlog`},
-			{Name: "pi-desktop", Path: `D:\用户\trevv\桌面\pi-desktop`},
+			{Name: "memlog", Path: `D:\Projects\memlog`},
+			{Name: "pi-desktop", Path: `D:\Projects\pi-desktop`},
 		},
 		convs: []convItem{
 			{

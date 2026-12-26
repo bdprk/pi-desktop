@@ -75,9 +75,9 @@ export const initialState = {
   ],
   extSubTab: "extensions", // mcp | extensions | skills
   extensions: [
-    { id: "magpie-mcp-resilience", scope: "全局", path: "C:\\Users\\trevv\\.pi\\agent\\extensions\\magpie-mcp-resilience.js", enabled: true },
-    { id: "never-stop", scope: "全局", path: "C:\\Users\\trevv\\.pi\\agent\\extensions\\never-stop.ts", enabled: true },
-    { id: "pi-purge", scope: "全局", path: "C:\\Users\\trevv\\.pi\\agent\\npm\\node_modules\\pi-purge\\extensions\\pi-purge.ts", enabled: true }
+    { id: "magpie-mcp-resilience", scope: "全局", path: "~/.pi/agent/extensions/magpie-mcp-resilience.js", enabled: true },
+    { id: "never-stop", scope: "全局", path: "~/.pi/agent/extensions/never-stop.ts", enabled: true },
+    { id: "pi-purge", scope: "全局", path: "~/.pi/agent/npm/node_modules/pi-purge/extensions/pi-purge.ts", enabled: true }
   ],
   mcpServers: [
     { id: "memlog", scope: "全局", tools: 5, enabled: true },
@@ -85,9 +85,9 @@ export const initialState = {
     { id: "cloudflare", scope: "项目", tools: 18, enabled: true }
   ],
   projects: [
-    { id: "p1", name: "memlog", path: "D:\\用户\\trevv\\桌面\\memlog" },
-    { id: "p2", name: "pi-desktop", path: "D:\\用户\\trevv\\桌面\\pi-desktop" },
-    { id: "p3", name: "nova", path: "D:\\用户\\trevv\\桌面\\nova" }
+    { id: "p1", name: "memlog", path: "D:\\Projects\\memlog" },
+    { id: "p2", name: "pi-desktop", path: "D:\\Projects\\pi-desktop" },
+    { id: "p3", name: "nova", path: "D:\\Projects\\nova" }
   ],
   conversations: [
     {
@@ -158,7 +158,7 @@ export const initialState = {
           user: "按照 Nova 风格先做一个可交互预览页，包含排队队列、魔法棒 Skills 和蓝色热力图。",
           thinking: "提取 Nova 的 #fcfcfc 画布、#1084fe 强调蓝与 24px 圆角规范，构建三栏可折叠界面与交互状态机。",
           tools: [
-            { ok: true, cmd: "read_file D:\\用户\\trevv\\桌面\\nova\\web\\styles.css", time: "0.1s" }
+            { ok: true, cmd: "read_file D:\\Projects\\nova\\web\\styles.css", time: "0.1s" }
           ],
           reply: "已生成高保真可交互预览页，你可以直接测试左右折叠、排队队列（编辑/插队/删除）、魔法棒多选 Skills、上下文圆环、右侧执行轨迹与设置页 7/30/90/总计热力图。"
         }

@@ -2142,6 +2142,15 @@ func (s *Server) memlogClient() (*config.Memlog, error) {
 	return client, nil
 }
 
+// memlogUnavailableError explains how to install or point pi-desktop at the
+// memlog binary when automatic detection found nothing.
+func memlogUnavailableError(client *config.Memlog) string {
+	if client != nil && strings.TrimSpace(client.ExePath) != "" {
+		return fmt.Sprintf("memlog executable not found: %s", client.ExePath)
+	}
+	return "memlog is not installed: place memlog.exe next to pi-desktop.exe, add it to PATH, or set memlogExe in Settings"
+}
+
 func (s *Server) handleMemlogSearch(w http.ResponseWriter, r *http.Request) {
 	query := firstNonEmpty(r.URL.Query().Get("q"), r.URL.Query().Get("query"), r.URL.Query().Get("text"))
 	if strings.TrimSpace(query) == "" {
@@ -2170,7 +2179,7 @@ func (s *Server) handleMemlogSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":        false,
 			"available": false,
-			"error":     fmt.Sprintf("memlog executable not found: %s", client.ExePath),
+			"error":     memlogUnavailableError(client),
 		})
 		return
 	}
@@ -2209,7 +2218,7 @@ func (s *Server) handleMemlogSleep(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":        false,
 			"available": false,
-			"error":     fmt.Sprintf("memlog executable not found: %s", client.ExePath),
+			"error":     memlogUnavailableError(client),
 		})
 		return
 	}
