@@ -237,12 +237,16 @@ type Snapshot struct {
 type Store struct {
 	opts StoreOptions
 
-	mu         sync.RWMutex
-	scanMu     sync.Mutex
-	saveMu     sync.Mutex
-	files      map[string]*fileState
-	states     map[string]*sessionState
-	projects   []*projectState
+	mu       sync.RWMutex
+	scanMu   sync.Mutex
+	saveMu   sync.Mutex
+	files    map[string]*fileState
+	states   map[string]*sessionState
+	projects []*projectState
+	// removed holds path keys of manually deleted projects. Derived projects
+	// (auto-discovered from session cwds) stay hidden for those paths until
+	// the path is explicitly created or assigned again.
+	removed    map[string]bool
 	lastScan   time.Time
 	lastErr    error
 	generation uint64
@@ -263,10 +267,11 @@ func NewStore(opts StoreOptions) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		opts:   normalized,
-		files:  make(map[string]*fileState),
-		states: make(map[string]*sessionState),
-		subs:   make(map[chan struct{}]struct{}),
+		opts:    normalized,
+		files:   make(map[string]*fileState),
+		states:  make(map[string]*sessionState),
+		removed: make(map[string]bool),
+		subs:    make(map[chan struct{}]struct{}),
 	}
 	if err := s.loadState(); err != nil {
 		// A corrupt cache must never prevent the desktop client from starting.
@@ -969,6 +974,7 @@ func (s *Store) projectsLocked(sessions []Session, mode ProjectSortMode) []Proje
 
 	// Collect projects derived from session cwd/project assignments. They are
 	// appended to manual order alphabetically so the result is deterministic.
+	// Paths the user explicitly removed stay hidden.
 	derived := make([]string, 0)
 	seenDerived := make(map[string]bool)
 	for _, session := range sessions {
@@ -977,6 +983,9 @@ func (s *Store) projectsLocked(sessions []Session, mode ProjectSortMode) []Proje
 		}
 		key := pathKey(session.ProjectPath)
 		if _, explicit := explicitOrder[key]; explicit {
+			continue
+		}
+		if s.removed[key] {
 			continue
 		}
 		if !seenDerived[key] {
@@ -999,8 +1008,14 @@ func (s *Store) projectsLocked(sessions []Session, mode ProjectSortMode) []Proje
 		if strings.TrimSpace(session.ProjectPath) == "" {
 			continue
 		}
-		entry, ok := entries[pathKey(session.ProjectPath)]
+		key := pathKey(session.ProjectPath)
+		entry, ok := entries[key]
 		if !ok {
+			// Never resurrect a project the user explicitly removed; explicit
+			// entries are already present in entries and stay untouched.
+			if s.removed[key] {
+				continue
+			}
 			entry = add(session.ProjectPath, "", len(entries))
 		}
 		entry.SessionIDs = append(entry.SessionIDs, session.ID)
@@ -1314,6 +1329,9 @@ func (s *Store) CreateProject(name, path string) (Project, error) {
 
 	s.mu.Lock()
 	if existing := s.findProjectLocked(cleaned); existing != nil {
+		if s.removed != nil {
+			delete(s.removed, pathKey(cleaned))
+		}
 		if existing.Name != name {
 			existing.Name = name
 			s.generation++
@@ -1326,6 +1344,9 @@ func (s *Store) CreateProject(name, path string) (Project, error) {
 		}
 		s.mu.Unlock()
 		return s.projectByPath(cleaned)
+	}
+	if s.removed != nil {
+		delete(s.removed, pathKey(cleaned))
 	}
 	nextOrder := 0
 	for _, project := range s.projects {
@@ -1349,6 +1370,8 @@ func (s *Store) CreateProject(name, path string) (Project, error) {
 }
 
 // DeleteProject removes a manual project and clears assignments pointing at it.
+// Derived-only projects (no explicit entry, discovered from session cwds) are
+// hidden through a tombstone so they do not resurrect on the next scan.
 func (s *Store) DeleteProject(path string) error {
 	cleaned, err := validateAbsolutePath(path)
 	if err != nil {
@@ -1356,12 +1379,46 @@ func (s *Store) DeleteProject(path string) error {
 	}
 	s.mu.Lock()
 	index := s.projectIndexLocked(cleaned)
-	if index < 0 {
-		s.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrProjectNotFound, cleaned)
-	}
-	s.projects = append(s.projects[:index], s.projects[index+1:]...)
 	key := pathKey(cleaned)
+	if index < 0 {
+		// No explicit entry: only proceed when sessions still reference the
+		// path, i.e. it is a derived project visible in the UI.
+		referenced := false
+		for _, fileState := range s.files {
+			if fileState == nil {
+				continue
+			}
+			if (fileState.Session.ProjectPath != "" && pathKey(fileState.Session.ProjectPath) == key) ||
+				(fileState.Session.Cwd != "" && pathKey(fileState.Session.Cwd) == key) {
+				referenced = true
+				break
+			}
+		}
+		if !referenced {
+			for _, overlay := range s.states {
+				if overlay == nil {
+					continue
+				}
+				if (overlay.ProjectPath != "" && pathKey(overlay.ProjectPath) == key) ||
+					(overlay.Cwd != "" && pathKey(overlay.Cwd) == key) {
+					referenced = true
+					break
+				}
+			}
+		}
+		if !referenced {
+			s.mu.Unlock()
+			return fmt.Errorf("%w: %s", ErrProjectNotFound, cleaned)
+		}
+	} else {
+		s.projects = append(s.projects[:index], s.projects[index+1:]...)
+	}
+	if s.removed == nil {
+		s.removed = make(map[string]bool)
+	}
+	// Tombstone the path so projects derived from session cwds stay hidden
+	// until the user explicitly re-creates or re-assigns it.
+	s.removed[key] = true
 	for _, state := range s.states {
 		if state.ProjectPath != "" && pathKey(state.ProjectPath) == key {
 			state.ProjectPath = ""
@@ -1409,6 +1466,80 @@ func (s *Store) RenameProject(path, name string) error {
 	}
 	s.notify()
 	return nil
+}
+
+// UpdateProject changes a project's display name and source path. When the
+// path changes, session assignments follow the project to the new path.
+// An empty name keeps the current name; an empty or unchanged newPath keeps
+// the current path.
+func (s *Store) UpdateProject(oldPath, name, newPath string) (Project, error) {
+	cleanedOld, err := validateAbsolutePath(oldPath)
+	if err != nil {
+		return Project{}, err
+	}
+	cleanedNew := cleanedOld
+	if trimmed := strings.TrimSpace(newPath); trimmed != "" && pathKey(trimmed) != pathKey(cleanedOld) {
+		cleanedNew, err = validateAbsolutePath(newPath)
+		if err != nil {
+			return Project{}, err
+		}
+	}
+	name = strings.TrimSpace(name)
+
+	s.mu.Lock()
+	project := s.findProjectLocked(cleanedOld)
+	if project == nil {
+		s.mu.Unlock()
+		return Project{}, fmt.Errorf("%w: %s", ErrProjectNotFound, cleanedOld)
+	}
+	oldKey := pathKey(project.Path)
+	if pathKey(cleanedNew) != oldKey {
+		if existing := s.findProjectLocked(cleanedNew); existing != nil {
+			s.mu.Unlock()
+			return Project{}, fmt.Errorf("project already exists: %s", cleanedNew)
+		}
+	}
+	if name != "" {
+		project.Name = name
+	}
+	moved := pathKey(cleanedNew) != oldKey
+	project.Path = cleanedNew
+	if moved {
+		// The folder moved: sessions that pointed at the old path follow it.
+		for _, fileState := range s.files {
+			if fileState == nil {
+				continue
+			}
+			if fileState.Session.ProjectPath != "" && pathKey(fileState.Session.ProjectPath) == oldKey {
+				fileState.Session.ProjectPath = cleanedNew
+			}
+			if fileState.Session.Cwd != "" && pathKey(fileState.Session.Cwd) == oldKey {
+				fileState.Session.Cwd = cleanedNew
+			}
+		}
+		for _, overlay := range s.states {
+			if overlay == nil {
+				continue
+			}
+			if overlay.ProjectPath != "" && pathKey(overlay.ProjectPath) == oldKey {
+				overlay.ProjectPath = cleanedNew
+			}
+			if overlay.Cwd != "" && pathKey(overlay.Cwd) == oldKey {
+				overlay.Cwd = cleanedNew
+			}
+		}
+		if s.removed != nil {
+			delete(s.removed, pathKey(cleanedNew))
+		}
+	}
+	s.generation++
+	s.mu.Unlock()
+
+	if err := s.saveState(); err != nil {
+		return Project{}, err
+	}
+	s.notify()
+	return s.projectByPath(cleanedNew)
 }
 
 // ReorderProjects persists a manual project order. Paths must be absolute.
@@ -1497,6 +1628,9 @@ func (s *Store) AssignSessionToProject(sessionID, projectPath string) error {
 	}
 	state.ProjectPath = cleaned
 	state.Cwd = cleaned
+	if cleaned != "" && s.removed != nil {
+		delete(s.removed, pathKey(cleaned))
+	}
 	if cleaned != "" && s.findProjectLocked(cleaned) == nil {
 		s.projects = append(s.projects, &projectState{
 			Path:  cleaned,
@@ -1626,6 +1760,7 @@ type persistedState struct {
 	Files    map[string]*fileState    `json:"files,omitempty"`
 	Sessions map[string]*sessionState `json:"sessions,omitempty"`
 	Projects []*projectState          `json:"projects,omitempty"`
+	Removed  []string                 `json:"removedProjects,omitempty"`
 }
 
 func (s *Store) loadState() error {
@@ -1651,6 +1786,16 @@ func (s *Store) loadState() error {
 	}
 	if persisted.Projects != nil {
 		s.projects = persisted.Projects
+	}
+	if len(persisted.Removed) > 0 {
+		if s.removed == nil {
+			s.removed = make(map[string]bool, len(persisted.Removed))
+		}
+		for _, key := range persisted.Removed {
+			if key != "" {
+				s.removed[key] = true
+			}
+		}
 	}
 	// Usage day keys depend on the store location. If the timezone changed,
 	// fall back to a full rescan rather than mixing calendars.
@@ -1683,6 +1828,7 @@ func (s *Store) saveState() error {
 		Files:    s.files,
 		Sessions: s.states,
 		Projects: s.projects,
+		Removed:  removedKeysLocked(s.removed),
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	s.mu.RUnlock()
@@ -1732,6 +1878,19 @@ func pathKey(path string) string {
 		cleaned = strings.ToLower(cleaned)
 	}
 	return cleaned
+}
+
+// removedKeysLocked serializes the removed-project tombstones for persistence.
+func removedKeysLocked(removed map[string]bool) []string {
+	if len(removed) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(removed))
+	for key := range removed {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func cleanPath(value string) string {
