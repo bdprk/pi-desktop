@@ -60,6 +60,66 @@ func arrayField(t *testing.T, parent map[string]any, key string) []any {
 	return arr
 }
 
+func TestSupportedThinkingLevels(t *testing.T) {
+	// Non-reasoning models offer no thinking levels.
+	if got := SupportedThinkingLevels(ModelConfig{}); got != nil {
+		t.Fatalf("non-reasoning model: got %v, want nil", got)
+	}
+
+	// Reasoning model without a map: off through high (xhigh/max are opt-in).
+	got := SupportedThinkingLevels(ModelConfig{Reasoning: true})
+	want := []string{"off", "minimal", "low", "medium", "high"}
+	if len(got) != len(want) {
+		t.Fatalf("no map: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("no map: got %v, want %v", got, want)
+		}
+	}
+
+	// Explicit map: string values are offered, null hides the level.
+	got = SupportedThinkingLevels(ModelConfig{
+		Reasoning:     true,
+		ThinkingLevelMap: map[string]any{
+			"off": nil, "minimal": nil, "low": "low", "medium": "medium",
+			"high": "high", "xhigh": nil, "max": nil,
+		},
+	})
+	want = []string{"low", "medium", "high"}
+	if len(got) != len(want) {
+		t.Fatalf("explicit map: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("explicit map: got %v, want %v", got, want)
+		}
+	}
+
+	// xhigh/max are opt-in: only offered when explicitly mapped to a string.
+	got = SupportedThinkingLevels(ModelConfig{
+		Reasoning:         true,
+		ThinkingLevelMap:  map[string]any{"high": "high", "max": "max"},
+	})
+	want = []string{"off", "minimal", "low", "medium", "high", "max"}
+	if len(got) != len(want) {
+		t.Fatalf("opt-in map: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("opt-in map: got %v, want %v", got, want)
+		}
+	}
+
+	// A map that hides everything leaves no levels.
+	if got := SupportedThinkingLevels(ModelConfig{
+		Reasoning:        true,
+		ThinkingLevelMap: map[string]any{"off": nil, "minimal": nil, "low": nil, "medium": nil, "high": nil},
+	}); got != nil {
+		t.Fatalf("all hidden: got %v, want nil", got)
+	}
+}
+
 func TestModelsCRUDAndPreserveUnknownFields(t *testing.T) {
 	store := NewStore(t.TempDir())
 	writeTestFile(t, store.ModelsPath(), `{
