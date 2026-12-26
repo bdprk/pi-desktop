@@ -687,8 +687,17 @@ const API = {
   }
 };
 
-function chatAction(action, payload = {}) {
-  API.request(`/api/chat/${action}`, { method: "POST", body: payload, timeout: 1600 }).catch(() => {});
+// Session-level operations (pin / archive / rename / delete / ...) are
+// persisted through /api/sessions/action; /api/chat/* only carries the
+// message pipeline (send / steer / followup / abort / fork / queue).
+function sessionAction(action, payload = {}) {
+  if (!state.backendOnline) return Promise.resolve();
+  const body = { action, ...payload };
+  if (body.sessionId == null && body.conversationId != null) {
+    body.sessionId = body.conversationId;
+  }
+  delete body.conversationId;
+  return API.request("/api/sessions/action", { method: "POST", body, timeout: 5000 }).catch(() => {});
 }
 
 /* -------------------------------------------------------------------------- */
@@ -4669,7 +4678,7 @@ async function deleteModel(index) {
   renderModelMenu();
   renderSettingsPane();
   try {
-    await API.request(`/api/models/${encodeURIComponent(model.provider || "custom")}/${encodeURIComponent(model.id)}`, { method: "DELETE", timeout: 1800 });
+    await API.request(`/api/models?provider=${encodeURIComponent(model.provider || "custom")}&id=${encodeURIComponent(model.id)}`, { method: "DELETE", timeout: 1800 });
   } catch {
     // Local deletion remains.
   }
@@ -4844,7 +4853,7 @@ function newChat(projectId = null) {
 function archiveConversation(conversation) {
   if (!conversation || conversation.archived) return;
   conversation.archived = true;
-  chatAction("archive", { conversationId: conversation.id });
+  sessionAction("archive", { sessionId: conversation.sessionId || conversation.id });
   if (state.activeConvId === conversation.id) {
     const next = state.conversations.find((item) => !item.archived);
     if (next) {
@@ -4864,7 +4873,7 @@ function restoreConversation(id) {
   const conversation = state.conversations.find((item) => item.id === id);
   if (!conversation) return;
   conversation.archived = false;
-  chatAction("restore", { conversationId: id });
+  sessionAction("unarchive", { sessionId: conversation.sessionId || id });
   renderAll();
   renderSettingsPane();
   showToast(t("restoredToast"), "success", 1500);
@@ -4888,7 +4897,7 @@ async function deleteConversationById(id) {
       state.activeConvId = fresh.id;
     }
   }
-  chatAction("delete", { conversationId: id });
+  sessionAction("delete", { sessionId: conversation.sessionId || id });
   renderAll();
   renderSettingsPane();
   showToast(t("deletedToast"), "info", 1500);
@@ -5127,16 +5136,16 @@ function openConvMenu(conversation, anchorEl) {
           conversation.title = value.trim();
           conversation.titleChangedManually = true;
           conversation.titleSummarized = true;
-          chatAction("rename", { conversationId: conversation.id, title: conversation.title });
+          sessionAction("rename", { sessionId: conversation.sessionId || conversation.id, title: conversation.title });
           renderAll();
         }
       } else if (action === "pin") {
         conversation.pinned = !conversation.pinned;
-        chatAction("pin", { conversationId: conversation.id, pinned: conversation.pinned });
+        sessionAction("pin", { sessionId: conversation.sessionId || conversation.id, pinned: conversation.pinned });
         renderAll();
       } else if (action === "unread") {
         conversation.unread = !conversation.unread;
-        chatAction("unread", { conversationId: conversation.id, unread: conversation.unread });
+        sessionAction("unread", { sessionId: conversation.sessionId || conversation.id, unread: conversation.unread });
         renderAll();
       } else if (action === "copy") {
         const transcript = conversation.turns.map((turn) => `${turn.user}\n\n${turn.reply}`).join("\n\n---\n\n");

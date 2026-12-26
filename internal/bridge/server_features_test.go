@@ -491,3 +491,84 @@ func sessionTestMessageLine(id, parent, role, content string, at time.Time, mode
 		"message":   message,
 	})
 }
+
+func TestSessionActionDeleteRemovesSessionFile(t *testing.T) {
+	root := testTempDir(t)
+	sessionsDir := filepath.Join(root, "sessions")
+	alpha := filepath.Join(root, "alpha")
+	if err := os.MkdirAll(alpha, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	id := "66666666-6666-7666-8666-666666666666"
+	now := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	filePath := filepath.Join(sessionsDir, "alpha", "session.jsonl")
+	writeTestSessionLines(t, filePath,
+		sessionTestLine("session", map[string]any{
+			"version": 3, "id": id, "timestamp": now.Format(time.RFC3339Nano), "cwd": alpha,
+		}),
+		sessionTestMessageLine("u1", id, "user", "bye", now.Add(time.Second), "", "", nil),
+	)
+
+	opts := session.StoreOptions{SessionsDir: sessionsDir}
+	store, err := session.NewStore(opts)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	server := &Server{sessions: store}
+
+	doAction := func(sessionID string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]any{"action": "delete", "sessionId": sessionID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/sessions/action", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.handleSessionAction(rec, req)
+		return rec
+	}
+
+	rec := doAction(id)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		OK     bool   `json:"ok"`
+		Action string `json:"action"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode delete response: %v", err)
+	}
+	if !payload.OK || payload.Action != "delete" {
+		t.Fatalf("delete response = %#v", payload)
+	}
+	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+		t.Fatalf("session file still present after delete: %v", err)
+	}
+	if _, ok := store.Session(id); ok {
+		t.Fatal("deleted session still resolvable")
+	}
+
+	if rec := doAction("77777777-7777-7777-7777-777777777777"); rec.Code != http.StatusNotFound {
+		t.Fatalf("delete unknown session status=%d body=%s, want 404", rec.Code, rec.Body.String())
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := session.NewStore(opts)
+	if err != nil {
+		t.Fatalf("reopen NewStore: %v", err)
+	}
+	defer reopened.Close()
+	if err := reopened.Refresh(context.Background()); err != nil {
+		t.Fatalf("reopen Refresh: %v", err)
+	}
+	if _, ok := reopened.Session(id); ok {
+		t.Fatal("deleted session resurrected after reopen")
+	}
+}

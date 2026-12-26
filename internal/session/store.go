@@ -1226,6 +1226,42 @@ func (s *Store) MarkUnread(sessionID string) error {
 	return s.SetUnread(sessionID, true)
 }
 
+// DeleteSession removes a session completely: the JSONL file on disk is
+// deleted and the cached metadata (including pin/archive/title overrides)
+// is dropped. A still-running Pi process holding the file open makes the
+// removal fail and the underlying error is returned unchanged.
+func (s *Store) DeleteSession(sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ErrSessionNotFound
+	}
+	s.mu.RLock()
+	var path string
+	for filePath, state := range s.files {
+		if state != nil && state.HeaderOK && !state.Invalid && state.Session.ID == sessionID {
+			path = filePath
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if path == "" {
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("delete session file: %w", err)
+	}
+	s.mu.Lock()
+	delete(s.files, path)
+	delete(s.states, sessionID)
+	s.generation++
+	s.mu.Unlock()
+	if err := s.saveState(); err != nil {
+		return err
+	}
+	s.notify()
+	return nil
+}
+
 // RenameSession sets a desktop-side title override. Passing an empty title
 // clears the override and restores Pi's own session_info name or first message.
 func (s *Store) RenameSession(sessionID, title string) error {
