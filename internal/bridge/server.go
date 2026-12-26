@@ -1432,6 +1432,8 @@ func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
 		err = s.sessions.SetArchived(sessionID, value)
 	case "unarchive":
 		err = s.sessions.SetArchived(sessionID, false)
+	case "delete", "remove":
+		err = s.sessions.DeleteSession(sessionID)
 	case "rename", "title":
 		title := firstNonEmpty(req.Title, req.Name, req.Value)
 		err = s.sessions.RenameSessionManual(sessionID, title)
@@ -1448,6 +1450,10 @@ func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	if action == "delete" || action == "remove" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "delete"})
 		return
 	}
 	item, _ := s.sessions.Session(sessionID)

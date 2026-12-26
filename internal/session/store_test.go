@@ -941,3 +941,88 @@ func TestDeleteProjectHidesDerivedProject(t *testing.T) {
 		t.Fatalf("projects after recreate = %#v", projects)
 	}
 }
+
+func TestDeleteSessionRemovesFileAndMetadata(t *testing.T) {
+	root := t.TempDir()
+	sessionsDir := filepath.Join(root, "sessions")
+	alpha := filepath.Join(root, "Alpha")
+	mustMkdirAll(t, alpha)
+
+	id1 := "01a29459-77ea-7194-89ea-116a82d68bf2"
+	id2 := "01a2945a-1111-7222-8333-944455556666"
+	at1 := time.Date(2026, 12, 20, 10, 0, 0, 0, testLocation)
+	at2 := time.Date(2026, 12, 20, 11, 0, 0, 0, testLocation)
+	file1 := filepath.Join(sessionsDir, projectFolder(alpha), "2026-12-20T10-00-00-000Z_"+id1+".jsonl")
+	file2 := filepath.Join(sessionsDir, projectFolder(alpha), "2026-12-20T11-00-00-000Z_"+id2+".jsonl")
+
+	writeJSONLines(t, file1,
+		headerLine(id1, alpha, at1),
+		messageLine("m1", id1, "user", "Delete me", at1.Add(time.Second), nil),
+	)
+	writeJSONLines(t, file2,
+		headerLine(id2, alpha, at2),
+		messageLine("n1", id2, "user", "Keep me", at2.Add(time.Second), nil),
+	)
+
+	store, err := NewStore(StoreOptions{
+		SessionsDir:  sessionsDir,
+		Location:     testLocation,
+		Now:          fixedNow,
+		ScanInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	if err := store.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if err := store.SetPinned(id1, true); err != nil {
+		t.Fatalf("SetPinned: %v", err)
+	}
+
+	if err := store.DeleteSession(id1); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := os.Stat(file1); !os.IsNotExist(err) {
+		t.Fatalf("session file still present after delete: %v", err)
+	}
+	if sessions := store.Sessions(); len(sessions) != 1 || sessions[0].ID != id2 {
+		t.Fatalf("sessions after delete = %#v, want only %s", sessions, id2)
+	}
+	if _, ok := store.Session(id1); ok {
+		t.Fatal("deleted session still resolvable via Session()")
+	}
+
+	// The delete must survive a restart: no file, no cached metadata.
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := NewStore(StoreOptions{
+		SessionsDir:  sessionsDir,
+		Location:     testLocation,
+		Now:          fixedNow,
+		ScanInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("reopen NewStore: %v", err)
+	}
+	defer reopened.Close()
+	if err := reopened.Refresh(context.Background()); err != nil {
+		t.Fatalf("reopen Refresh: %v", err)
+	}
+	if _, ok := reopened.Session(id1); ok {
+		t.Fatal("deleted session resurrected after reopen")
+	}
+	kept := mustSession(t, reopened, id2)
+	if kept.Pinned {
+		t.Fatal("unrelated session metadata leaked onto kept session")
+	}
+
+	if err := reopened.DeleteSession("00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("DeleteSession missing id err = %v, want ErrSessionNotFound", err)
+	}
+	if err := reopened.DeleteSession(""); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("DeleteSession empty id err = %v, want ErrSessionNotFound", err)
+	}
+}
