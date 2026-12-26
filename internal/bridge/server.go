@@ -522,7 +522,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/chat/send", s.handleChatSend)
 	mux.HandleFunc("POST /api/chat/followup", s.handleChatFollowUp)
 	mux.HandleFunc("POST /api/chat/steer", s.handleChatSteer)
-	mux.HandleFunc("GET /api/chat/queue", s.handleChatQueueGet)
 	mux.HandleFunc("POST /api/chat/queue/clear", s.handleChatQueueClear)
 	mux.HandleFunc("POST /api/chat/abort", s.handleChatAbort)
 	mux.HandleFunc("POST /api/chat/fork", s.handleChatFork)
@@ -1432,6 +1431,8 @@ func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
 		err = s.sessions.SetArchived(sessionID, value)
 	case "unarchive":
 		err = s.sessions.SetArchived(sessionID, false)
+	case "delete", "remove":
+		err = s.sessions.DeleteSession(sessionID)
 	case "rename", "title":
 		title := firstNonEmpty(req.Title, req.Name, req.Value)
 		err = s.sessions.RenameSessionManual(sessionID, title)
@@ -1448,6 +1449,10 @@ func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	if action == "delete" || action == "remove" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "delete"})
 		return
 	}
 	item, _ := s.sessions.Session(sessionID)
@@ -1476,6 +1481,7 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		Name    string   `json:"name"`
 		Path    string   `json:"path"`
 		NewName string   `json:"newName"`
+		NewPath string   `json:"newPath"`
 		Paths   []string `json:"paths"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -1511,6 +1517,21 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "rename"})
+	case "update":
+		project, err := s.sessions.UpdateProject(req.Path, firstNonEmpty(req.NewName, req.Name), req.NewPath)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"action":       "update",
+			"project":      project,
+			"id":           project.ID,
+			"name":         project.Name,
+			"path":         project.Path,
+			"sessionCount": project.SessionCount,
+		})
 	case "reorder":
 		if err := s.sessions.ReorderProjects(req.Paths); err != nil {
 			writeStoreError(w, err)
@@ -2142,6 +2163,15 @@ func (s *Server) memlogClient() (*config.Memlog, error) {
 	return client, nil
 }
 
+// memlogUnavailableError explains how to install or point pi-desktop at the
+// memlog binary when automatic detection found nothing.
+func memlogUnavailableError(client *config.Memlog) string {
+	if client != nil && strings.TrimSpace(client.ExePath) != "" {
+		return fmt.Sprintf("memlog executable not found: %s", client.ExePath)
+	}
+	return "memlog is not installed: place memlog.exe next to pi-desktop.exe, add it to PATH, or set memlogExe in Settings"
+}
+
 func (s *Server) handleMemlogSearch(w http.ResponseWriter, r *http.Request) {
 	query := firstNonEmpty(r.URL.Query().Get("q"), r.URL.Query().Get("query"), r.URL.Query().Get("text"))
 	if strings.TrimSpace(query) == "" {
@@ -2170,7 +2200,7 @@ func (s *Server) handleMemlogSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":        false,
 			"available": false,
-			"error":     fmt.Sprintf("memlog executable not found: %s", client.ExePath),
+			"error":     memlogUnavailableError(client),
 		})
 		return
 	}
@@ -2209,7 +2239,7 @@ func (s *Server) handleMemlogSleep(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":        false,
 			"available": false,
-			"error":     fmt.Sprintf("memlog executable not found: %s", client.ExePath),
+			"error":     memlogUnavailableError(client),
 		})
 		return
 	}
@@ -2431,38 +2461,6 @@ func publishChatSubmission(manager *chatManager, client piRPCClient, info chatSe
 	if err == nil {
 		manager.publish(data)
 	}
-}
-
-func (s *Server) handleChatQueueGet(w http.ResponseWriter, r *http.Request) {
-	var req ChatRequest
-	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
-	}
-	client, _, err := s.chat.ClientFor(req)
-	if err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	steering := []string{}
-	followUp := []string{}
-	if response, commandErr := s.chat.Command(client, map[string]any{"type": "get_queue"}, 8*time.Second); commandErr == nil {
-		if list := rawStringSlice(response.Raw, "data", "steering"); list != nil {
-			steering = list
-		} else if list := rawStringSlice(response.Raw, "steering"); list != nil {
-			steering = list
-		}
-		if list := rawStringSlice(response.Raw, "data", "followUp"); list != nil {
-			followUp = list
-		} else if list := rawStringSlice(response.Raw, "followUp"); list != nil {
-			followUp = list
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"steering": nonNilStrings(steering),
-		"followUp": nonNilStrings(followUp),
-	})
 }
 
 func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
@@ -2748,7 +2746,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 func augmentIndexHTML(data []byte) []byte {
 	html := string(data)
 	style := `<style id="pi-bridge-chrome">.topbar{--app-region:drag}.topbar button,.topbar input,.topbar select,.topbar a{--app-region:no-drag}</style>`
-	script := `<script id="pi-bridge-window">(function(){function post(path){fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(function(){});}function wire(){var buttons=document.querySelectorAll(".win-btn");for(var i=0;i<buttons.length;i++){(function(btn){var title=(btn.getAttribute("title")||"").toLowerCase();btn.addEventListener("click",function(event){event.preventDefault();event.stopPropagation();if(title.indexOf("最小")>=0||title.indexOf("min")>=0){post("/api/window/minimize");}else if(title.indexOf("最大")>=0||title.indexOf("max")>=0){post("/api/window/maximize");}else if(title.indexOf("关闭")>=0||title.indexOf("close")>=0){post("/api/window/close");}});})(buttons[i]);}var topbar=document.querySelector(".topbar");if(topbar){topbar.addEventListener("dblclick",function(event){if(event.target&&event.target.closest&&event.target.closest("button")){return;}post("/api/window/maximize");});}}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",wire);}else{wire();}})();</script>`
+	script := `<script id="pi-bridge-window">(function(){function post(path){fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(function(){});}function wire(){var buttons=document.querySelectorAll(".win-btn");for(var i=0;i<buttons.length;i++){(function(btn){if(btn.id&&btn.id.indexOf("btnWin")===0)return;var title=(btn.getAttribute("title")||"").toLowerCase();btn.addEventListener("click",function(event){event.preventDefault();event.stopPropagation();if(title.indexOf("最小")>=0||title.indexOf("min")>=0){post("/api/window/minimize");}else if(title.indexOf("最大")>=0||title.indexOf("max")>=0){post("/api/window/maximize");}else if(title.indexOf("关闭")>=0||title.indexOf("close")>=0){post("/api/window/close");}});})(buttons[i]);}var topbar=document.querySelector(".topbar");if(topbar){topbar.addEventListener("dblclick",function(event){if(event.target&&event.target.closest&&event.target.closest("button")){return;}post("/api/window/maximize");});}}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",wire);}else{wire();}})();</script>`
 	if strings.Contains(html, "</head>") {
 		html = strings.Replace(html, "</head>", style+"</head>", 1)
 	}

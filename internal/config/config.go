@@ -498,18 +498,22 @@ type ModelSpec = ModelConfig
 
 // ModelInfo is the flattened model view used by the desktop UI.
 type ModelInfo struct {
-	Provider      string   `json:"provider"`
-	ProviderName  string   `json:"providerName,omitempty"`
-	ID            string   `json:"id"`
-	Name          string   `json:"name,omitempty"`
-	Type          string   `json:"type,omitempty"`
-	API           string   `json:"api,omitempty"`
-	BaseURL       string   `json:"baseUrl,omitempty"`
-	Reasoning     bool     `json:"reasoning"`
-	ContextWindow int64    `json:"contextWindow,omitempty"`
-	MaxTokens     int64    `json:"maxTokens,omitempty"`
-	Input         []string `json:"input,omitempty"`
-	HasAPIKey     bool     `json:"hasApiKey"`
+	Provider     string `json:"provider"`
+	ProviderName string `json:"providerName,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Type         string `json:"type,omitempty"`
+	API          string `json:"api,omitempty"`
+	BaseURL      string `json:"baseUrl,omitempty"`
+	Reasoning    bool   `json:"reasoning"`
+	// ThinkingLevels lists the thinking levels the model actually offers, in
+	// display order, derived from thinkingLevelMap. Empty for non-reasoning
+	// models. The picker shows exactly these levels.
+	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
+	ContextWindow  int64    `json:"contextWindow,omitempty"`
+	MaxTokens      int64    `json:"maxTokens,omitempty"`
+	Input          []string `json:"input,omitempty"`
+	HasAPIKey      bool     `json:"hasApiKey"`
 }
 
 func (m *ModelsFile) UnmarshalJSON(data []byte) error {
@@ -935,6 +939,39 @@ func (s *Store) GetModel(provider, modelID string) (ModelConfig, bool, error) {
 	return ModelConfig{}, false, nil
 }
 
+// thinkingLevelOrder is pi's canonical thinking ladder, lowest to highest.
+var thinkingLevelOrder = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// SupportedThinkingLevels derives the thinking levels a model offers from its
+// thinkingLevelMap, following pi's models-configuration semantics: a string
+// value sends that level to the provider; null hides the level; levels left
+// out use the provider's default value from off through high, while xhigh and
+// max are opt-in and only offered when explicitly mapped to a string.
+func SupportedThinkingLevels(m ModelConfig) []string {
+	if !m.Reasoning {
+		return nil
+	}
+	out := []string{}
+	for _, level := range thinkingLevelOrder {
+		mapped, present := m.ThinkingLevelMap[level]
+		switch {
+		case !present:
+			if level == "xhigh" || level == "max" {
+				continue
+			}
+			out = append(out, level)
+		case mapped == nil:
+			continue
+		default:
+			out = append(out, level)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ListModels flattens all providers into a UI-friendly list.
 func (s *Store) ListModels() ([]ModelInfo, error) {
 	models, err := s.LoadModels()
@@ -968,18 +1005,19 @@ func (s *Store) ListModels() ([]ModelInfo, error) {
 				typeName = "chat"
 			}
 			out = append(out, ModelInfo{
-				Provider:      providerName,
-				ProviderName:  p.Name,
-				ID:            model.ID,
-				Name:          model.Name,
-				Type:          typeName,
-				API:           api,
-				BaseURL:       baseURL,
-				Reasoning:     model.Reasoning,
-				ContextWindow: model.ContextWindow,
-				MaxTokens:     model.MaxTokens,
-				Input:         model.Input,
-				HasAPIKey:     p.APIKey != "",
+				Provider:       providerName,
+				ProviderName:   p.Name,
+				ID:             model.ID,
+				Name:           model.Name,
+				Type:           typeName,
+				API:            api,
+				BaseURL:        baseURL,
+				Reasoning:      model.Reasoning,
+				ThinkingLevels: SupportedThinkingLevels(model),
+				ContextWindow:  model.ContextWindow,
+				MaxTokens:      model.MaxTokens,
+				Input:          model.Input,
+				HasAPIKey:      p.APIKey != "",
 			})
 		}
 	}
@@ -1715,13 +1753,24 @@ func (s *Store) ListSkills() ([]SkillInfo, error) {
 // DesktopSettings is the desktop-only preference file. It is intentionally
 // separate from pi's settings.json.
 type DesktopSettings struct {
-	Theme          string            `json:"theme"`
-	Language       string            `json:"language"`
-	ToolPreset     string            `json:"toolPreset"`
-	Codemode       bool              `json:"codemode"`
-	MCPExposure    string            `json:"mcpExposure"`
-	MemlogEnabled  bool              `json:"memlogEnabled"`
-	MemlogDataDir  string            `json:"memlogDataDir,omitempty"`
+	Theme         string `json:"theme"`
+	Language      string `json:"language"`
+	ToolPreset    string `json:"toolPreset"`
+	Codemode      bool   `json:"codemode"`
+	MCPExposure   string `json:"mcpExposure"`
+	MemlogEnabled bool   `json:"memlogEnabled"`
+	MemlogDataDir string `json:"memlogDataDir,omitempty"`
+	// MemlogExe optionally pins the memlog binary location. When empty the
+	// executable is auto-detected (MEMLOG_EXE env, next to pi-desktop.exe,
+	// or PATH).
+	MemlogExe string `json:"memlogExe,omitempty"`
+	// PrivacyRedact toggles the local privacy-redaction switch shown in the
+	// composer settings. Persisted so the toggle survives restarts.
+	PrivacyRedact bool `json:"privacyRedact"`
+	// WorktreeEnabled toggles per-session Git worktree isolation in the UI.
+	WorktreeEnabled bool `json:"worktreeEnabled"`
+	// AuthModeIndex mirrors the composer auth-mode picker (0 = always allow).
+	AuthModeIndex  int               `json:"authModeIndex"`
 	Shortcuts      map[string]string `json:"shortcuts"`
 	SparkleEnabled bool              `json:"sparkleEnabled"`
 	AutoUpdate     bool              `json:"autoUpdate"`
@@ -1736,6 +1785,7 @@ func DefaultDesktopSettings() *DesktopSettings {
 		Codemode:       true,
 		MCPExposure:    ExposureCodemode,
 		MemlogEnabled:  true,
+		PrivacyRedact:  true,
 		Shortcuts:      DefaultShortcuts(),
 		SparkleEnabled: true,
 		AutoUpdate:     true,
@@ -1753,6 +1803,10 @@ func (d *DesktopSettings) UnmarshalJSON(data []byte) error {
 		MemlogEnabled   *bool             `json:"memlogEnabled"`
 		Memlog          *bool             `json:"memlog"`
 		MemlogDataDir   *string           `json:"memlogDataDir"`
+		MemlogExe       *string           `json:"memlogExe"`
+		PrivacyRedact   *bool             `json:"privacyRedact"`
+		WorktreeEnabled *bool             `json:"worktreeEnabled"`
+		AuthModeIndex   *int              `json:"authModeIndex"`
 		Shortcuts       map[string]string `json:"shortcuts"`
 		SparkleEnabled  *bool             `json:"sparkleEnabled"`
 		AutoUpdate      *bool             `json:"autoUpdate"`
@@ -1786,6 +1840,22 @@ func (d *DesktopSettings) UnmarshalJSON(data []byte) error {
 	}
 	if w.MemlogDataDir != nil {
 		settings.MemlogDataDir = *w.MemlogDataDir
+	}
+	if w.MemlogExe != nil {
+		settings.MemlogExe = *w.MemlogExe
+	}
+	if w.PrivacyRedact != nil {
+		settings.PrivacyRedact = *w.PrivacyRedact
+	}
+	if w.WorktreeEnabled != nil {
+		settings.WorktreeEnabled = *w.WorktreeEnabled
+	}
+	if w.AuthModeIndex != nil {
+		index := *w.AuthModeIndex
+		if index < 0 {
+			index = 0
+		}
+		settings.AuthModeIndex = index
 	}
 	if w.Shortcuts != nil {
 		settings.Shortcuts = w.Shortcuts

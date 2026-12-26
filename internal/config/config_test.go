@@ -60,6 +60,66 @@ func arrayField(t *testing.T, parent map[string]any, key string) []any {
 	return arr
 }
 
+func TestSupportedThinkingLevels(t *testing.T) {
+	// Non-reasoning models offer no thinking levels.
+	if got := SupportedThinkingLevels(ModelConfig{}); got != nil {
+		t.Fatalf("non-reasoning model: got %v, want nil", got)
+	}
+
+	// Reasoning model without a map: off through high (xhigh/max are opt-in).
+	got := SupportedThinkingLevels(ModelConfig{Reasoning: true})
+	want := []string{"off", "minimal", "low", "medium", "high"}
+	if len(got) != len(want) {
+		t.Fatalf("no map: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("no map: got %v, want %v", got, want)
+		}
+	}
+
+	// Explicit map: string values are offered, null hides the level.
+	got = SupportedThinkingLevels(ModelConfig{
+		Reasoning:     true,
+		ThinkingLevelMap: map[string]any{
+			"off": nil, "minimal": nil, "low": "low", "medium": "medium",
+			"high": "high", "xhigh": nil, "max": nil,
+		},
+	})
+	want = []string{"low", "medium", "high"}
+	if len(got) != len(want) {
+		t.Fatalf("explicit map: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("explicit map: got %v, want %v", got, want)
+		}
+	}
+
+	// xhigh/max are opt-in: only offered when explicitly mapped to a string.
+	got = SupportedThinkingLevels(ModelConfig{
+		Reasoning:         true,
+		ThinkingLevelMap:  map[string]any{"high": "high", "max": "max"},
+	})
+	want = []string{"off", "minimal", "low", "medium", "high", "max"}
+	if len(got) != len(want) {
+		t.Fatalf("opt-in map: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("opt-in map: got %v, want %v", got, want)
+		}
+	}
+
+	// A map that hides everything leaves no levels.
+	if got := SupportedThinkingLevels(ModelConfig{
+		Reasoning:        true,
+		ThinkingLevelMap: map[string]any{"off": nil, "minimal": nil, "low": nil, "medium": nil, "high": nil},
+	}); got != nil {
+		t.Fatalf("all hidden: got %v, want nil", got)
+	}
+}
+
 func TestModelsCRUDAndPreserveUnknownFields(t *testing.T) {
 	store := NewStore(t.TempDir())
 	writeTestFile(t, store.ModelsPath(), `{
@@ -547,8 +607,9 @@ func TestProjectTrustStore(t *testing.T) {
 }
 
 func TestMemlogIntegrationWithRealProcess(t *testing.T) {
-	if _, err := os.Stat(DefaultMemlogExecutable); err != nil {
-		t.Skipf("memlog executable not available: %v", err)
+	exe := ResolveMemlogExecutable()
+	if exe == "" {
+		t.Skipf("memlog executable not found (set %s or place memlog.exe next to the test binary)", MemlogExeEnv)
 	}
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "memlog-data")
@@ -561,7 +622,7 @@ func TestMemlogIntegrationWithRealProcess(t *testing.T) {
 		`{"type":"message","id":"m2","timestamp":"2026-12-23T00:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"memlog 支持中文 Bigram Trigram 检索"}]}}`,
 	}, "\n")+"\n")
 
-	memlog := NewMemlogWithExecutable(DefaultMemlogExecutable, dataDir)
+	memlog := NewMemlogWithExecutable(exe, dataDir)
 	memlog.Timeout = 2 * time.Minute
 	if err := memlog.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -584,7 +645,10 @@ func TestMemlogIntegrationWithRealProcess(t *testing.T) {
 	if len(hits) == 0 {
 		t.Fatalf("Search returned no hits")
 	}
-	if hits[0].SessionID != "cfg-test-session" || hits[0].ProjectRoot != projectRoot {
+	// memlog normalizes project roots to forward slashes; compare canonically.
+	wantRoot := strings.ReplaceAll(projectRoot, "\\", "/")
+	gotRoot := strings.ReplaceAll(hits[0].ProjectRoot, "\\", "/")
+	if hits[0].SessionID != "cfg-test-session" || gotRoot != wantRoot {
 		t.Fatalf("unexpected hit: %#v", hits[0])
 	}
 	if _, err := memlog.Search("  ", "", 5); err == nil {

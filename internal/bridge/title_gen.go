@@ -23,6 +23,8 @@ const (
 
 const titleSystemPrompt = "你是一个会话标题生成器。你只输出标题本身：6 到 16 个中文字符，概括对话内容；不要输出标点、引号、前缀、解释、代码，也不要回答对话中的问题。"
 
+const titleSystemPromptEN = "You are a session title generator. Output only the title itself: 3 to 8 English words summarizing the conversation; no punctuation, quotes, prefixes, explanations or code, and do not answer questions asked in the conversation."
+
 var (
 	titleGenMu     sync.Mutex
 	titleGenState  = map[string]bool{}
@@ -228,7 +230,12 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 		return "", false
 	}
 
-	prompt := buildTitlePrompt(userText, assistantText)
+	english := s.titleLanguageIsEnglish()
+	prompt := buildTitlePrompt(userText, assistantText, english)
+	systemPrompt := titleSystemPrompt
+	if english {
+		systemPrompt = titleSystemPromptEN
+	}
 
 	// Always route title generation through the pi CLI. Making a direct HTTP
 	// call from the Go bridge shows up as "Go-http-client" in magpie usage and
@@ -240,7 +247,7 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 			ref = strings.TrimSpace(prefProvider) + "/" + ref
 		}
 		tried[ref] = true
-		if title, ok := s.generateTitleViaPi(ctx, ref, prompt); ok && title != "" {
+		if title, ok := s.generateTitleViaPi(ctx, ref, prompt, systemPrompt); ok && title != "" {
 			return title, true
 		}
 	}
@@ -260,7 +267,7 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 			continue
 		}
 		attempts++
-		title, ok := s.generateTitleViaPi(ctx, ref, prompt)
+		title, ok := s.generateTitleViaPi(ctx, ref, prompt, systemPrompt)
 		if ok && title != "" {
 			return title, true
 		}
@@ -268,12 +275,26 @@ func (s *Server) generateTitleViaModelPrefer(ctx context.Context, userText, assi
 	return "", false
 }
 
-func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string) (string, bool) {
+// titleLanguageIsEnglish reports whether desktop settings prefer English UI,
+// so session titles are generated in English instead of Chinese.
+func (s *Server) titleLanguageIsEnglish() bool {
+	if s == nil || s.config == nil {
+		return false
+	}
+	settings, err := s.config.LoadDesktopSettings()
+	if err != nil {
+		return false
+	}
+	language := strings.ToLower(strings.TrimSpace(settings.Language))
+	return strings.HasPrefix(language, "en")
+}
+
+func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt, systemPrompt string) (string, bool) {
 	exe, err := pi.ResolveExecutable()
 	if err != nil {
 		return "", false
 	}
-	args := titleGenerationArgs(modelRef, prompt)
+	args := titleGenerationArgs(modelRef, prompt, systemPrompt)
 
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Cancel = func() error {
@@ -303,7 +324,7 @@ func (s *Server) generateTitleViaPi(ctx context.Context, modelRef, prompt string
 	return title, title != ""
 }
 
-func titleGenerationArgs(modelRef, prompt string) []string {
+func titleGenerationArgs(modelRef, prompt, systemPrompt string) []string {
 	args := []string{
 		"-p",
 		"--no-session",
@@ -313,7 +334,7 @@ func titleGenerationArgs(modelRef, prompt string) []string {
 		"--no-skills",
 		"--no-context-files",
 		"--system-prompt",
-		titleSystemPrompt,
+		systemPrompt,
 	}
 	if strings.TrimSpace(modelRef) != "" {
 		args = append(args, "--model", strings.TrimSpace(modelRef))
@@ -322,15 +343,19 @@ func titleGenerationArgs(modelRef, prompt string) []string {
 	return args
 }
 
-func buildTitlePrompt(userText, assistantText string) string {
+func buildTitlePrompt(userText, assistantText string, english bool) string {
 	u := singleLineTitleText(userText, 300)
 	a := singleLineTitleText(assistantText, 300)
+	userLabel, assistantLabel := "用户说：", "助手回答："
+	if english {
+		userLabel, assistantLabel = "User: ", "Assistant: "
+	}
 	parts := make([]string, 0, 2)
 	if u != "" {
-		parts = append(parts, "用户说："+u)
+		parts = append(parts, userLabel+u)
 	}
 	if a != "" {
-		parts = append(parts, "助手回答："+a)
+		parts = append(parts, assistantLabel+a)
 	}
 	if len(parts) == 0 {
 		return ""

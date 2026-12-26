@@ -38,6 +38,8 @@ const STRINGS = {
   apiBadge: ["API", "API"],
   localBadge: ["LOCAL", "LOCAL"],
   searchPlaceholder: ["搜索对话、项目与 memlog…", "Search conversations, projects and memlog…"],
+  clear: ["清空", "Clear"],
+  skillsSearch: ["搜索技能…", "Search skills…"],
   searchConversations: ["对话", "Conversations"],
   searchProjects: ["项目", "Projects"],
   searchMemlog: ["memlog 记忆", "Memlog memory"],
@@ -69,6 +71,7 @@ const STRINGS = {
   steerHint: ["Ctrl+Enter / Enter 立即插话", "Ctrl+Enter / Enter to steer"],
   queueHint: ["点「排队」Follow-up", "Click Queue for follow-up"],
   queueSend: ["排队发送", "Queue follow-up"],
+  queueShort: ["排队", "Queue"],
   queueSteer: ["立即发送", "Steer"],
   queueEdit: ["拉回编辑", "Edit"],
   queueUp: ["上移", "Move up"],
@@ -84,6 +87,7 @@ const STRINGS = {
   archivedToast: ["会话已归档", "Conversation archived"],
   restoredToast: ["会话已恢复", "Conversation restored"],
   deletedToast: ["会话已删除", "Conversation deleted"],
+  deleteAllArchivedConfirm: ["删除全部 {count} 条已归档会话？此操作不可撤销。", "Delete all {count} archived conversations? This cannot be undone."],
   renamePrompt: ["重命名对话", "Rename conversation"],
   rename: ["重命名", "Rename"],
   pin: ["置顶", "Pin"],
@@ -205,7 +209,16 @@ const STRINGS = {
   projectPath: ["源文件夹（绝对路径）", "Source folder (absolute path)"],
   projectNamePlaceholder: ["例如：memlog", "e.g. memlog"],
   createProject: ["创建项目", "Create project"],
+  editProject: ["编辑项目", "Edit project"],
   projectCreated: ["项目已创建", "Project created"],
+  projectSaved: ["项目设置已保存", "Project settings saved"],
+  projectRemoved: ["项目已移除", "Project removed"],
+  projectMenuEdit: ["本地项目设置", "Local project settings"],
+  projectMenuOpen: ["在资源管理器中打开", "Open in Explorer"],
+  projectMenuRemove: ["移除项目", "Remove project"],
+  projectRemoveQuestion: ["移除项目“{name}”？会话会保留，但项目归属会被清除。", "Remove “{name}”? Sessions stay, but their project assignment is cleared."],
+  projectActionFailed: ["项目操作失败：{message}", "Project action failed: {message}"],
+  projectPathInvalid: ["请输入有效的绝对路径", "Please enter a valid absolute path"],
   projectLocated: ["已定位项目", "Project located"],
   ctxWindow: ["上下文窗口", "Context window"],
   ctxMessages: ["消息", "Messages"],
@@ -228,6 +241,10 @@ const STRINGS = {
   thinkingMedium: ["中", "Medium"],
   thinkingHigh: ["高", "High"],
   thinkingUltra: ["极高", "Ultra"],
+  thinkingMinimal: ["最低", "Minimal"],
+  thinkingXhigh: ["极高", "XHigh"],
+  thinkingMax: ["最高", "Max"],
+  modelDone: ["完成", "Done"],
   chooseModel: ["选择模型", "Choose model"],
   searchModels: ["搜索模型…", "Search models…"],
   noModels: ["暂无可用模型", "No models available"],
@@ -589,7 +606,32 @@ function showToast(message, type = "info", duration = 2200) {
   while (stack.children.length > 4) stack.firstElementChild.remove();
 }
 
+// Dialogs are queued so at most one overlay is ever on screen. Stacking
+// confirm dialogs (e.g. "delete all archived" firing one per row) used to
+// multiply the dimming overlay until the app looked like a black screen.
+const dialogQueue = [];
+let dialogActive = false;
+
 function openDialog(options = {}) {
+  return new Promise((resolve) => {
+    dialogQueue.push({ options, resolve });
+    pumpDialogQueue();
+  });
+}
+
+function pumpDialogQueue() {
+  if (dialogActive) return;
+  const next = dialogQueue.shift();
+  if (!next) return;
+  dialogActive = true;
+  renderDialog(next.options).then((value) => {
+    dialogActive = false;
+    next.resolve(value);
+    pumpDialogQueue();
+  });
+}
+
+function renderDialog(options = {}) {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "dialog-overlay";
@@ -619,6 +661,7 @@ function openDialog(options = {}) {
       if (event.target === overlay) done(null);
     });
     overlay.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") { event.preventDefault(); done(null); }
       if (event.key === "Enter" && hasInput) { event.preventDefault(); done(input.value); }
     });
@@ -674,8 +717,17 @@ const API = {
   }
 };
 
-function chatAction(action, payload = {}) {
-  API.request(`/api/chat/${action}`, { method: "POST", body: payload, timeout: 1600 }).catch(() => {});
+// Session-level operations (pin / archive / rename / delete / ...) are
+// persisted through /api/sessions/action; /api/chat/* only carries the
+// message pipeline (send / steer / followup / abort / fork / queue).
+function sessionAction(action, payload = {}) {
+  if (!state.backendOnline) return Promise.resolve();
+  const body = { action, ...payload };
+  if (body.sessionId == null && body.conversationId != null) {
+    body.sessionId = body.conversationId;
+  }
+  delete body.conversationId;
+  return API.request("/api/sessions/action", { method: "POST", body, timeout: 5000 }).catch(() => {});
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1253,9 +1305,15 @@ function normalizeModel(raw = {}, index = 0) {
   const provider = raw.provider || raw.providerName || "custom";
   const id = raw.id || raw.model || `model_${index + 1}`;
   const nativeThink = Boolean(raw.nativeThink ?? raw.reasoning ?? raw.supportsThinking ?? (Array.isArray(raw.efforts) && raw.efforts.length));
-  const efforts = Array.isArray(raw.efforts)
+  // Prefer the levels the backend derived from the model's thinkingLevelMap so
+  // the picker only ever shows levels pi will actually send; fall back to the
+  // classic ladder for models without map data.
+  const efforts = Array.isArray(raw.efforts) && raw.efforts.length
     ? raw.efforts
-    : nativeThink ? ["off", "low", "medium", "high", "ultra"] : [];
+    : Array.isArray(raw.thinkingLevels) && raw.thinkingLevels.length
+      ? raw.thinkingLevels
+      : nativeThink ? ["off", "low", "medium", "high", "ultra"] : [];
+  const defaultIdx = efforts.indexOf("medium");
   return {
     id: String(id),
     name: raw.name || raw.displayName || `${id} (${provider})`,
@@ -1266,7 +1324,7 @@ function normalizeModel(raw = {}, index = 0) {
     contextWindow: Number(raw.contextWindow ?? raw.context_window ?? 0) || 0,
     source: raw.source || raw.origin || "",
     efforts,
-    effortIdx: Number.isInteger(raw.effortIdx) ? raw.effortIdx : Math.max(0, Math.min(efforts.length - 1, 2))
+    effortIdx: Number.isInteger(raw.effortIdx) ? raw.effortIdx : Math.max(0, defaultIdx >= 0 ? defaultIdx : Math.floor((efforts.length - 1) / 2))
   };
 }
 
@@ -1701,6 +1759,8 @@ function applySettings(raw) {
   if (typeof source.memlog === "boolean") state.memlogEnabled = source.memlog;
   if (typeof source.privacyRedact === "boolean") state.privacyRedact = source.privacyRedact;
   if (typeof source.privacyRedaction === "boolean") state.privacyRedact = source.privacyRedaction;
+  if (typeof source.worktreeEnabled === "boolean") state.worktreeEnabled = source.worktreeEnabled;
+  if (Number.isInteger(source.authModeIndex)) state.authModeIndex = Math.max(0, source.authModeIndex);
   if (typeof source.toolPreset === "string") state.toolPreset = source.toolPreset;
   if (typeof source.mcpExposure === "string") state.mcpExposure = source.mcpExposure;
   if (typeof source.memlogDataDir === "string" && source.memlogDataDir) state.memlogDataDir = source.memlogDataDir;
@@ -1892,6 +1952,48 @@ async function loadSessionsWhenReady(maxAttempts = 40) {
       // The bridge is still starting; keep polling briefly.
     }
     await delay(1200);
+  }
+}
+
+let sessionsRefreshTimer = null;
+
+// The bridge publishes bridge_status(status=sessions_updated) when the session
+// index changes (e.g. the initial background scan finishes after bootstrap).
+// Refresh the sidebar then, otherwise the list stays stale until a reload.
+function scheduleSessionsRefresh() {
+  if (!state.backendOnline || sessionsRefreshTimer) return;
+  sessionsRefreshTimer = setTimeout(() => {
+    sessionsRefreshTimer = null;
+    void refreshSessionsFromBackend();
+  }, 600);
+}
+
+async function refreshSessionsFromBackend() {
+  try {
+    const data = await API.request("/api/sessions", { timeout: 6000 });
+    const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+    const projects = Array.isArray(data?.projects) ? data.projects : null;
+    if (sessions.length) mergeConversationList(sessions);
+    if (projects) state.projects = projects.map(normalizeProject);
+    ensureState();
+    renderAll();
+  } catch {
+    // Keep the current list when the refresh fails.
+  }
+}
+
+async function loadProjects() {
+  if (!state.backendOnline) return;
+  try {
+    const data = await API.request("/api/projects", { timeout: 4000 });
+    const projects = Array.isArray(data?.projects) ? data.projects : null;
+    if (projects) {
+      state.projects = projects.map(normalizeProject);
+      renderSidebar();
+      renderTopbar();
+    }
+  } catch {
+    // Keep the current list when the refresh fails.
   }
 }
 
@@ -2129,9 +2231,19 @@ function renderSidebar() {
         const [moved] = state.projects.splice(fromIndex, 1);
         state.projects.splice(project.__index, 0, moved);
         renderSidebar();
+        if (state.backendOnline) {
+          API.request("/api/projects", {
+            method: "POST",
+            timeout: 5000,
+            body: { action: "reorder", paths: state.projects.map((item) => item.path).filter(Boolean) }
+          }).catch(() => {});
+        }
       }
     };
     row.onclick = () => {
+      // Clicking a project makes it the active target so the main "New
+      // Conversation" button creates inside it (not a stuck default project).
+      state.activeProjectId = project.id;
       if (expandedProjectIds.has(project.id)) expandedProjectIds.delete(project.id);
       else expandedProjectIds.add(project.id);
       renderSidebar();
@@ -2163,6 +2275,13 @@ function renderSidebar() {
   refreshTooltips(pinned);
   refreshTooltips(recent);
   refreshTooltips(projects);
+  // Show which project the main "New Conversation" button creates in.
+  const newChatProject = $("newChatProject");
+  if (newChatProject) {
+    const targetId = state.activeProjectId || state.projects?.[0]?.id || null;
+    const targetProject = (state.projects || []).find((item) => item.id === targetId);
+    newChatProject.textContent = targetProject ? targetProject.name : "";
+  }
 }
 
 function renderTopbar() {
@@ -3163,10 +3282,10 @@ function renderSkills() {
   popover.innerHTML = `
     <div class="skills-pop-head">
       <span class="skills-pop-title">Skills${count > 0 ? ` · ${count}` : ""}</span>
-      ${count > 0 ? `<button type="button" class="skills-pop-clear" id="btnClearSkills">${t("clear") || "清空"}</button>` : ""}
+      ${count > 0 ? `<button type="button" class="skills-pop-clear" id="btnClearSkills">${escapeHtml(t("clear"))}</button>` : ""}
     </div>
     <div class="skills-pop-search-wrap">
-      <input id="skillsSearchInput" class="skills-pop-search" type="text" placeholder="${escapeAttr(t("search") || "搜索技能...")}" value="${escapeAttr(state.skillsSearchQuery || "")}" autocomplete="off" />
+      <input id="skillsSearchInput" class="skills-pop-search" type="text" placeholder="${escapeAttr(t("skillsSearch"))}" value="${escapeAttr(state.skillsSearchQuery || "")}" autocomplete="off" />
     </div>
     <div class="skills-pop-list" id="skillsPopList"></div>`;
   const clearBtn = popover.querySelector("#btnClearSkills");
@@ -3671,9 +3790,12 @@ function renderAuthMenu() {
 function effortLabel(value) {
   const map = {
     "off": t("thinkingOff"),
+    "minimal": t("thinkingMinimal"),
     "low": t("thinkingLow"),
     "medium": t("thinkingMedium"),
     "high": t("thinkingHigh"),
+    "xhigh": t("thinkingXhigh"),
+    "max": t("thinkingMax"),
     "ultra": t("thinkingUltra"),
     "低": t("thinkingLow"),
     "中": t("thinkingMedium"),
@@ -3759,8 +3881,13 @@ function renderModelList(query = "") {
       if (!Number.isInteger(index) || !state.models[index]) return;
       state.modelIndex = index;
       persistPrefs();
-      renderModelMenu();
-      $("modelPopover").hidden = true;
+      // Picking a model only selects it: the picker stays open so the thinking
+      // level can be chosen in the same pass. Only a level button or Done
+      // confirms and closes, so a model pick is never a premature confirm.
+      renderModelList($("modelSearchInput")?.value || "");
+      renderModelEffortFooter(state.models[index]);
+      updateModelTriggerLabel();
+      $("modelEffortFooter")?.scrollIntoView({ block: "nearest" });
     };
   });
 }
@@ -3769,38 +3896,52 @@ function renderModelEffortFooter(model) {
   const footer = $("modelEffortFooter");
   if (!footer || !model) return;
   const efforts = Array.isArray(model.efforts) ? model.efforts : [];
-  if (!efforts.length) {
-    footer.innerHTML = `<div class="model-effort-empty">${t("noThinking")}</div>`;
-    return;
-  }
-  const current = Math.max(0, Math.min(Number(model.effortIdx) || 0, efforts.length - 1));
-  footer.innerHTML = `
+  const head = `
     <div class="model-effort-head">
       <span>${t("thinkingLevel")}</span>
-    </div>
+      <button type="button" class="model-done-btn" data-model-done>${escapeHtml(t("modelDone"))}</button>
+    </div>`;
+  if (!efforts.length) {
+    footer.innerHTML = `${head}<div class="model-effort-empty">${t("noThinking")}</div>`;
+  } else {
+    const current = Math.max(0, Math.min(Number(model.effortIdx) || 0, efforts.length - 1));
+    footer.innerHTML = `${head}
     <div class="effort-segments">
       ${efforts.map((effort, index) => `<button type="button" class="effort-segment${index === current ? " active" : ""}" data-effort-index="${index}">${escapeHtml(effortLabel(effort))}</button>`).join("")}
     </div>`;
+  }
+  footer.querySelector("[data-model-done]")?.addEventListener("click", () => {
+    $("modelPopover").hidden = true;
+  });
   footer.querySelectorAll("[data-effort-index]").forEach((button) => {
     button.onclick = () => {
       const index = Number(button.dataset.effortIndex);
       if (!Number.isInteger(index)) return;
       model.effortIdx = Math.max(0, Math.min(index, efforts.length - 1));
-      const label = effortLabel(efforts[model.effortIdx]);
       footer.querySelectorAll(".effort-segment").forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === model.effortIdx));
-      $("modelLabel").textContent = `${model.id} · ${label}`;
+      updateModelTriggerLabel();
       persistPrefs();
+      // Picking the level confirms model + thinking level together: close the
+      // picker so there is no need to reopen it for a second choice.
+      $("modelPopover").hidden = true;
     };
   });
+}
+
+function updateModelTriggerLabel() {
+  const label = $("modelLabel");
+  if (!label) return;
+  const model = state.models[state.modelIndex] || state.models[0];
+  label.textContent = model
+    ? `${model.id}${Array.isArray(model.efforts) && model.efforts.length ? ` · ${effortLabel(model.efforts[model.effortIdx] || model.efforts[0])}` : ""}`
+    : t("noModels");
 }
 
 function renderModelMenu() {
   const popover = $("modelPopover");
   if (!popover) return;
   const model = state.models[state.modelIndex] || state.models[0];
-  $("modelLabel").textContent = model
-    ? `${model.id}${Array.isArray(model.efforts) && model.efforts.length ? ` · ${effortLabel(model.efforts[model.effortIdx] || model.efforts[0])}` : ""}`
-    : t("noModels");
+  updateModelTriggerLabel();
   if (!model) {
     popover.innerHTML = `<div class="model-empty">${t("noModels")}</div>`;
     return;
@@ -3820,6 +3961,7 @@ function renderModelMenu() {
   if (search) {
     search.oninput = () => renderModelList(search.value);
     search.onkeydown = (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         popover.hidden = true;
       } else if (event.key === "Enter") {
@@ -3948,7 +4090,7 @@ function renderSettingsPane() {
         apiKey: $("mApiKey").value,
         api: state.newModel.api,
         nativeThink: state.newModel.nativeThink,
-        efforts: state.newModel.nativeThink ? ["off", "low", "medium", "high", "ultra"] : [],
+        efforts: state.newModel.nativeThink ? ["off", "minimal", "low", "medium", "high"] : [],
         effortIdx: state.newModel.nativeThink ? 3 : 0,
         source: "manual"
       }, state.models.length);
@@ -4429,9 +4571,20 @@ function renderSettingsPane() {
     }
     const deleteAllBtn = $("btnDeleteAllArchived");
     if (deleteAllBtn) {
-      deleteAllBtn.onclick = () => {
+      deleteAllBtn.onclick = async () => {
         const ids = state.conversations.filter((c) => c.archived).map((c) => c.id);
-        for (const id of ids) deleteConversationById(id);
+        if (!ids.length) return;
+        // One confirm for the whole batch; previously this fired one dialog
+        // per conversation and the stacked overlays blacked out the window.
+        const confirmed = await openDialog({
+          title: t("delete"),
+          message: t("deleteAllArchivedConfirm", { count: ids.length })
+        });
+        if (!confirmed) return;
+        for (const id of ids) removeConversation(id);
+        renderAll();
+        renderSettingsPane();
+        showToast(t("deletedToast"), "info", 1500);
       };
     }
     pane.querySelectorAll("[data-restore]").forEach((button) => {
@@ -4631,7 +4784,7 @@ async function deleteModel(index) {
   renderModelMenu();
   renderSettingsPane();
   try {
-    await API.request(`/api/models/${encodeURIComponent(model.provider || "custom")}/${encodeURIComponent(model.id)}`, { method: "DELETE", timeout: 1800 });
+    await API.request(`/api/models?provider=${encodeURIComponent(model.provider || "custom")}&id=${encodeURIComponent(model.id)}`, { method: "DELETE", timeout: 1800 });
   } catch {
     // Local deletion remains.
   }
@@ -4747,6 +4900,9 @@ function selectConversation(id) {
   const conversation = state.conversations.find((item) => item.id === id);
   if (!conversation) return;
   state.activeConvId = id;
+  // Keep the active project in sync with the conversation being viewed so the
+  // main "New Conversation" button targets the project you are working in.
+  if (conversation.projectId) state.activeProjectId = conversation.projectId;
   conversation.unread = false;
   state.reviewFiles = null;
   state.rightTab = "files";
@@ -4806,7 +4962,7 @@ function newChat(projectId = null) {
 function archiveConversation(conversation) {
   if (!conversation || conversation.archived) return;
   conversation.archived = true;
-  chatAction("archive", { conversationId: conversation.id });
+  sessionAction("archive", { sessionId: conversation.sessionId || conversation.id });
   if (state.activeConvId === conversation.id) {
     const next = state.conversations.find((item) => !item.archived);
     if (next) {
@@ -4817,6 +4973,9 @@ function archiveConversation(conversation) {
       state.conversations.unshift(fresh);
       state.activeConvId = fresh.id;
     }
+    // Keep the "New Conversation" target in sync with the conversation shown.
+    const successor = activeConv();
+    if (successor?.projectId) state.activeProjectId = successor.projectId;
   }
   renderAll();
   showToast(t("archivedToast"), "info", 1500);
@@ -4826,10 +4985,32 @@ function restoreConversation(id) {
   const conversation = state.conversations.find((item) => item.id === id);
   if (!conversation) return;
   conversation.archived = false;
-  chatAction("restore", { conversationId: id });
+  sessionAction("unarchive", { sessionId: conversation.sessionId || id });
   renderAll();
   renderSettingsPane();
   showToast(t("restoredToast"), "success", 1500);
+}
+
+// Removes one conversation from state and asks the backend to delete it.
+// Callers own rendering/toasts so batch flows can confirm once and render once.
+function removeConversation(id) {
+  const index = state.conversations.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const [conversation] = state.conversations.splice(index, 1);
+  if (state.activeConvId === id) {
+    const next = state.conversations.find((item) => !item.archived);
+    if (next) state.activeConvId = next.id;
+    else {
+      const fresh = makeNewConversation();
+      state.conversations.unshift(fresh);
+      state.activeConvId = fresh.id;
+    }
+    // Keep the "New Conversation" target in sync with the conversation shown.
+    const successor = activeConv();
+    if (successor?.projectId) state.activeProjectId = successor.projectId;
+  }
+  sessionAction("delete", { sessionId: conversation.sessionId || id });
+  return conversation;
 }
 
 async function deleteConversationById(id) {
@@ -4840,17 +5021,7 @@ async function deleteConversationById(id) {
     message: `${t("delete")} “${conversation.title}”?`
   });
   if (!confirmed) return;
-  state.conversations = state.conversations.filter((item) => item.id !== id);
-  if (state.activeConvId === id) {
-    const next = state.conversations.find((item) => !item.archived);
-    if (next) state.activeConvId = next.id;
-    else {
-      const fresh = makeNewConversation();
-      state.conversations.unshift(fresh);
-      state.activeConvId = fresh.id;
-    }
-  }
-  chatAction("delete", { conversationId: id });
+  removeConversation(id);
   renderAll();
   renderSettingsPane();
   showToast(t("deletedToast"), "info", 1500);
@@ -5006,13 +5177,13 @@ async function openProjectMenu(project, anchorEl) {
   menu.style.left = `${Math.min(rect.right + 6, window.innerWidth - 210)}px`;
   menu.style.top = `${Math.min(rect.top, window.innerHeight - 190)}px`;
   menu.innerHTML = `
-    <button class="ctx-menu-item" data-pact="edit"><span>本地项目设置</span></button>
-    <button class="ctx-menu-item" data-pact="open"><span>在资源管理器中打开</span></button>
+    <button class="ctx-menu-item" data-pact="edit"><span>${escapeHtml(t("projectMenuEdit"))}</span></button>
+    <button class="ctx-menu-item" data-pact="open"><span>${escapeHtml(t("projectMenuOpen"))}</span></button>
     <div class="ctx-menu-sep"></div>
-    <button class="ctx-menu-item danger" data-pact="remove"><span>移除项目</span></button>
+    <button class="ctx-menu-item danger" data-pact="remove"><span>${escapeHtml(t("projectMenuRemove"))}</span></button>
   `;
   menu.querySelectorAll("[data-pact]").forEach((btn) => {
-    btn.onclick = () => {
+    btn.onclick = async () => {
       const act = btn.dataset.pact;
       menu.hidden = true;
       if (act === "edit") {
@@ -5020,10 +5191,24 @@ async function openProjectMenu(project, anchorEl) {
       } else if (act === "open") {
         runFileLocationAction("open", project.path);
       } else if (act === "remove") {
+        const confirmed = await openDialog({
+          title: t("projectMenuRemove"),
+          message: t("projectRemoveQuestion", { name: project.name })
+        });
+        if (!confirmed) return;
+        if (state.backendOnline) {
+          try {
+            await API.request(`/api/projects?path=${encodeURIComponent(project.path)}`, { method: "DELETE", timeout: 8000 });
+          } catch (error) {
+            showToast(t("projectActionFailed", { message: error?.message || String(error) }), "danger", 2600);
+            return;
+          }
+        }
         state.projects = state.projects.filter((p) => p.id !== project.id);
+        if (state.activeProjectId === project.id) state.activeProjectId = null;
         renderSidebar();
         renderTopbar();
-        showToast("已移除项目", "info", 1600);
+        showToast(t("projectRemoved"), "info", 1600);
       }
     };
   });
@@ -5032,12 +5217,13 @@ async function openProjectMenu(project, anchorEl) {
 function openEditProjectModal(project) {
   const modal = $("modalProject");
   modal.dataset.editId = project ? project.id : "";
+  modal.dataset.editPath = project ? project.path : "";
   const titleEl = modal.querySelector(".modal-head span");
-  if (titleEl) titleEl.textContent = project ? "编辑项目" : "创建项目";
+  if (titleEl) titleEl.textContent = project ? t("editProject") : t("projectModalTitle");
   $("inpProjName").value = project ? project.name : "";
   $("inpProjPath").value = project ? project.path : "";
   const saveBtn = $("btnCreateProject");
-  if (saveBtn) saveBtn.textContent = project ? "保存" : "创建项目";
+  if (saveBtn) saveBtn.textContent = project ? t("save") : t("createProject");
   modal.hidden = false;
   $("inpProjName").focus();
 }
@@ -5074,16 +5260,16 @@ function openConvMenu(conversation, anchorEl) {
           conversation.title = value.trim();
           conversation.titleChangedManually = true;
           conversation.titleSummarized = true;
-          chatAction("rename", { conversationId: conversation.id, title: conversation.title });
+          sessionAction("rename", { sessionId: conversation.sessionId || conversation.id, title: conversation.title });
           renderAll();
         }
       } else if (action === "pin") {
         conversation.pinned = !conversation.pinned;
-        chatAction("pin", { conversationId: conversation.id, pinned: conversation.pinned });
+        sessionAction("pin", { sessionId: conversation.sessionId || conversation.id, pinned: conversation.pinned });
         renderAll();
       } else if (action === "unread") {
         conversation.unread = !conversation.unread;
-        chatAction("unread", { conversationId: conversation.id, unread: conversation.unread });
+        sessionAction("unread", { sessionId: conversation.sessionId || conversation.id, unread: conversation.unread });
         renderAll();
       } else if (action === "copy") {
         const transcript = conversation.turns.map((turn) => `${turn.user}\n\n${turn.reply}`).join("\n\n---\n\n");
@@ -5339,7 +5525,7 @@ function currentThinkingLevel() {
     "极高": "xhigh",
     "最大": "xhigh",
     "ultra": "xhigh",
-    "max": "xhigh"
+    "max": "max"
   };
   return aliases[raw] || raw;
 }
@@ -6605,6 +6791,7 @@ function handleChatEvent(event) {
       break;
     case "bridge_status":
       syncBridgeStatus(event);
+      if (event.status === "sessions_updated") scheduleSessionsRefresh();
       if (event.status === "title_updated" && event.sessionId && event.title) {
         const conv = state.conversations.find((c) => !c.titleChangedManually && (c.id === event.sessionId || c.sessionId === event.sessionId));
         if (conv && applyConversationTitle(conv, event.title)) {
@@ -6821,6 +7008,7 @@ function openExtensionDialog(request = {}) {
       if (event.target === overlay) finish({ cancelled: true });
     });
     overlay.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         finish({ cancelled: true });
@@ -7119,16 +7307,16 @@ async function sendSteer(conversation, text, attachments = [], skills = []) {
   renderSteeredTurn(conversation, submission);
   try {
     const response = await API.request("/api/chat/send", {
-    method: "POST",
-    timeout: 30000,
-    body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
-      streamingBehavior: "steer",
-      submissionId,
-      skills: [...(skills || [])]
-    })
-  });
-  syncConversationSession(conversation, response);
-  return response;
+      method: "POST",
+      timeout: 30000,
+      body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
+        streamingBehavior: "steer",
+        submissionId,
+        skills: [...(skills || [])]
+      })
+    });
+    syncConversationSession(conversation, response);
+    return response;
   } catch (error) {
     conversation.chatSubmissionRecords = (conversation.chatSubmissionRecords || []).filter((entry) => entry.submissionId !== submissionId);
     conversation.turns = conversation.turns.filter((turn) => turn.submissionId !== submissionId);
@@ -7828,6 +8016,16 @@ async function searchMemlog(query) {
   }
 }
 
+function memlogHitTitle(hit) {
+  if (hit.title || hit.conversationId) return hit.title || hit.conversationId;
+  const root = String(hit.project_root || "").replace(/[\\/]+$/, "");
+  if (root) {
+    const parts = root.split(/[\\/]/);
+    return parts[parts.length - 1] || root;
+  }
+  return hit.session_id || t("searchMemlog");
+}
+
 function renderSearchResults(query, memlogResults) {
   const container = $("searchResults");
   const needle = query.toLowerCase();
@@ -7882,7 +8080,7 @@ function renderSearchResults(query, memlogResults) {
         results.push({ type: "memlog", hit });
         return `<button class="search-result" type="button" data-result="${results.length - 1}">
           <span class="search-result-main">
-            <span class="search-result-title">${escapeHtml(hit.title || hit.conversationId || t("searchMemlog"))}</span>
+            <span class="search-result-title">${escapeHtml(memlogHitTitle(hit))}</span>
             <span class="search-result-sub">${escapeHtml(hit.snippet || "")}</span>
           </span>
           <span class="search-result-kind">memlog</span>
@@ -7920,7 +8118,7 @@ function activateSearchResult(result) {
   } else if (result.type === "memlog") {
     const hit = result.hit;
     const conversation = state.conversations.find((item) =>
-      item.id === hit.conversationId || item.id === hit.id || item.title === hit.title
+      item.id === hit.conversationId || item.id === hit.id || item.sessionId === hit.session_id || item.title === hit.title
     );
     if (conversation) {
       selectConversation(conversation.id);
@@ -7980,31 +8178,63 @@ function bindEvents() {
   $("btnNewProject").onclick = () => openEditProjectModal(null);
   $("btnCloseProject").onclick = () => { $("modalProject").hidden = true; };
   $("btnBrowseProjectPath").onclick = browseProjectDirectory;
-  $("btnCreateProject").onclick = () => {
+  $("btnCreateProject").onclick = async () => {
     const name = $("inpProjName").value.trim();
     const path = $("inpProjPath").value.trim();
     if (!name || !path) return;
-    const editId = $("modalProject").dataset.editId;
-    if (editId) {
-      const target = state.projects.find((p) => p.id === editId);
-      if (target) {
-        target.name = name;
-        target.path = path;
-      }
-      $("modalProject").dataset.editId = "";
-      $("modalProject").hidden = true;
-      renderSidebar();
-      renderTopbar();
-      showToast("项目设置已保存", "success", 1400);
+    if (!isAbsoluteLocalPath(path)) {
+      showToast(t("projectPathInvalid"), "danger", 2200);
       return;
     }
-    state.projects.push({ id: `p_${Date.now()}`, name, path });
-    state.activeProjectId = state.projects[state.projects.length - 1].id;
-    $("inpProjName").value = "";
-    $("inpProjPath").value = "";
-    $("modalProject").hidden = true;
-    renderSidebar();
-    showToast(t("projectCreated"), "success", 1400);
+    const modal = $("modalProject");
+    const editId = modal.dataset.editId;
+    const editPath = modal.dataset.editPath || "";
+    const button = $("btnCreateProject");
+    if (!state.backendOnline) {
+      // Static preview mode: keep projects in memory only.
+      if (editId) {
+        const target = state.projects.find((p) => p.id === editId);
+        if (target) {
+          target.name = name;
+          target.path = path;
+        }
+        showToast(t("projectSaved"), "success", 1400);
+      } else {
+        state.projects.push({ id: `p_${Date.now()}`, name, path });
+        state.activeProjectId = state.projects[state.projects.length - 1].id;
+        showToast(t("projectCreated"), "success", 1400);
+      }
+      modal.dataset.editId = "";
+      modal.dataset.editPath = "";
+      $("inpProjName").value = "";
+      $("inpProjPath").value = "";
+      modal.hidden = true;
+      renderSidebar();
+      renderTopbar();
+      return;
+    }
+    button.disabled = true;
+    try {
+      const body = editId
+        ? { action: "update", path: editPath, newName: name, newPath: path }
+        : { action: "create", name, path };
+      await API.request("/api/projects", { method: "POST", timeout: 8000, body });
+      modal.dataset.editId = "";
+      modal.dataset.editPath = "";
+      $("inpProjName").value = "";
+      $("inpProjPath").value = "";
+      modal.hidden = true;
+      if (!editId) {
+        const created = state.projects.find((p) => p.path === path);
+        if (created) state.activeProjectId = created.id;
+      }
+      await loadProjects();
+      showToast(editId ? t("projectSaved") : t("projectCreated"), "success", 1400);
+    } catch (error) {
+      showToast(t("projectActionFailed", { message: error?.message || String(error) }), "danger", 2600);
+    } finally {
+      button.disabled = false;
+    }
   };
   $("modalProject").addEventListener("click", (event) => {
     if (event.target === $("modalProject")) $("modalProject").hidden = true;
@@ -8161,6 +8391,9 @@ function bindEvents() {
     }
   });
   composer.addEventListener("keydown", (event) => {
+    // Never treat keys as commands while an IME composition is active
+    // (Enter confirms Chinese/Japanese candidates, it must not send).
+    if (event.isComposing || event.keyCode === 229) return;
     if (!$("slashPopover").hidden) {
       const buttons = $$("#slashPopover [data-slash]");
       if (event.key === "ArrowDown") {

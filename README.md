@@ -18,7 +18,7 @@ Pi Desktop is a standalone Windows desktop shell for the local `pi` CLI, built w
 - `internal/config` — shared config reading/writing and memlog integration.
 - `internal/pi` — `pi --mode rpc` lifecycle, NDJSON streaming, and extension UI bridge.
 - `internal/session` — session metadata index and project scanning.
-- `internal/ui` — Nova-style native UI, i18n, and settings.
+- `internal/ui` — legacy Nova-style native UI prototype (MyGo-drawn controls, i18n, settings). Not wired into the shipped app: the production UI is the embedded `preview/` frontend rendered by WebView2.
 - `preview/` — embedded frontend assets shipped inside the binary.
 
 ## Prerequisites
