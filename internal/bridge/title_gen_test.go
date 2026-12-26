@@ -34,7 +34,7 @@ func TestFallbackSummaryTitlePrefersConciseUserRequest(t *testing.T) {
 }
 
 func TestTitleGenerationArgsUseDedicatedSystemPrompt(t *testing.T) {
-	args := titleGenerationArgs("deepseek/deepseek-flash", "请为以下对话生成一个标题")
+	args := titleGenerationArgs("deepseek/deepseek-flash", "请为以下对话生成一个标题", titleSystemPrompt)
 	joined := strings.Join(args, "\n")
 	if !strings.Contains(joined, "--system-prompt\n"+titleSystemPrompt) {
 		t.Fatalf("title generation args missing dedicated system prompt: %v", args)
@@ -45,7 +45,7 @@ func TestTitleGenerationArgsUseDedicatedSystemPrompt(t *testing.T) {
 }
 
 func TestBuildTitlePromptKeepsConversationSeparate(t *testing.T) {
-	prompt := buildTitlePrompt("帮我修一下启动黑窗", "已经修好了")
+	prompt := buildTitlePrompt("帮我修一下启动黑窗", "已经修好了", false)
 	for _, want := range []string{"用户说：帮我修一下启动黑窗", "助手回答：已经修好了"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("buildTitlePrompt missing %q: %s", want, prompt)
@@ -57,7 +57,7 @@ func TestBuildTitlePromptKeepsConversationSeparate(t *testing.T) {
 	if strings.ContainsAny(prompt, "\r\n") {
 		t.Fatalf("buildTitlePrompt must be a single line so the CLI does not split it: %q", prompt)
 	}
-	if got := buildTitlePrompt("第一行\n第二行", ""); strings.ContainsAny(got, "\r\n") {
+	if got := buildTitlePrompt("第一行\n第二行", "", false); strings.ContainsAny(got, "\r\n") {
 		t.Fatalf("buildTitlePrompt should collapse user newlines: %q", got)
 	}
 }
@@ -84,5 +84,22 @@ func TestCleanGeneratedTitleUsesFirstNonEmptyLine(t *testing.T) {
 	got := cleanGeneratedTitle("标题：Python九九乘法表\n助手回答：这是解释")
 	if got != "Python九九乘法表" {
 		t.Fatalf("cleanGeneratedTitle = %q, want first non-empty line", got)
+	}
+}
+
+func TestTitleGenerationEnglishVariant(t *testing.T) {
+	args := titleGenerationArgs("openai/gpt-5.4", "fix the startup crash", titleSystemPromptEN)
+	joined := strings.Join(args, "\n")
+	if !strings.Contains(joined, "--system-prompt\n"+titleSystemPromptEN) {
+		t.Fatalf("english args missing dedicated system prompt: %v", args)
+	}
+	prompt := buildTitlePrompt("fix the startup crash", "done", true)
+	for _, want := range []string{"User: fix the startup crash", "Assistant: done"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("english buildTitlePrompt missing %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "用户说") || strings.Contains(prompt, "助手回答") {
+		t.Fatalf("english buildTitlePrompt kept Chinese labels: %s", prompt)
 	}
 }
