@@ -2178,6 +2178,9 @@ function renderSidebar() {
       }
     };
     row.onclick = () => {
+      // Clicking a project makes it the active target so the main "New
+      // Conversation" button creates inside it (not a stuck default project).
+      state.activeProjectId = project.id;
       if (expandedProjectIds.has(project.id)) expandedProjectIds.delete(project.id);
       else expandedProjectIds.add(project.id);
       renderSidebar();
@@ -4794,6 +4797,9 @@ function selectConversation(id) {
   const conversation = state.conversations.find((item) => item.id === id);
   if (!conversation) return;
   state.activeConvId = id;
+  // Keep the active project in sync with the conversation being viewed so the
+  // main "New Conversation" button targets the project you are working in.
+  if (conversation.projectId) state.activeProjectId = conversation.projectId;
   conversation.unread = false;
   state.reviewFiles = null;
   state.rightTab = "files";
