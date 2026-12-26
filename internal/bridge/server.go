@@ -522,7 +522,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/chat/send", s.handleChatSend)
 	mux.HandleFunc("POST /api/chat/followup", s.handleChatFollowUp)
 	mux.HandleFunc("POST /api/chat/steer", s.handleChatSteer)
-	mux.HandleFunc("GET /api/chat/queue", s.handleChatQueueGet)
 	mux.HandleFunc("POST /api/chat/queue/clear", s.handleChatQueueClear)
 	mux.HandleFunc("POST /api/chat/abort", s.handleChatAbort)
 	mux.HandleFunc("POST /api/chat/fork", s.handleChatFork)
@@ -2462,38 +2461,6 @@ func publishChatSubmission(manager *chatManager, client piRPCClient, info chatSe
 	if err == nil {
 		manager.publish(data)
 	}
-}
-
-func (s *Server) handleChatQueueGet(w http.ResponseWriter, r *http.Request) {
-	var req ChatRequest
-	if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
-	}
-	client, _, err := s.chat.ClientFor(req)
-	if err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
-	}
-	steering := []string{}
-	followUp := []string{}
-	if response, commandErr := s.chat.Command(client, map[string]any{"type": "get_queue"}, 8*time.Second); commandErr == nil {
-		if list := rawStringSlice(response.Raw, "data", "steering"); list != nil {
-			steering = list
-		} else if list := rawStringSlice(response.Raw, "steering"); list != nil {
-			steering = list
-		}
-		if list := rawStringSlice(response.Raw, "data", "followUp"); list != nil {
-			followUp = list
-		} else if list := rawStringSlice(response.Raw, "followUp"); list != nil {
-			followUp = list
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"steering": nonNilStrings(steering),
-		"followUp": nonNilStrings(followUp),
-	})
 }
 
 func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
