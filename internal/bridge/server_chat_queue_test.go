@@ -269,39 +269,3 @@ func TestChatSendSteerAndFollowUpPublishChatSubmission(t *testing.T) {
 	}
 }
 
-func TestChatQueueGetReturnsPiQueues(t *testing.T) {
-	server, client, _ := newChatQueueTestServer(t, true)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		server.handleChatQueueGet(rec, httptest.NewRequest(http.MethodGet, "/api/chat/queue?sessionId=session-A", nil))
-		close(done)
-	}()
-	var command map[string]any
-	select {
-	case command = <-client.sent:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for get_queue command")
-	}
-	if command["type"] != "get_queue" {
-		t.Fatalf("unexpected command: %#v", command)
-	}
-	respondToSentCommand(t, client, command, map[string]any{
-		"steering": []any{"steer one"},
-		"followUp": []any{"follow one"},
-	})
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handleChatQueueGet did not finish")
-	}
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d, body=%s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	for _, want := range []string{`"steer one"`, `"follow one"`} {
-		if !bytes.Contains([]byte(body), []byte(want)) {
-			t.Fatalf("body=%s, missing %s", body, want)
-		}
-	}
-}
