@@ -628,6 +628,7 @@ function openDialog(options = {}) {
       if (event.target === overlay) done(null);
     });
     overlay.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") { event.preventDefault(); done(null); }
       if (event.key === "Enter" && hasInput) { event.preventDefault(); done(input.value); }
     });
@@ -1710,6 +1711,8 @@ function applySettings(raw) {
   if (typeof source.memlog === "boolean") state.memlogEnabled = source.memlog;
   if (typeof source.privacyRedact === "boolean") state.privacyRedact = source.privacyRedact;
   if (typeof source.privacyRedaction === "boolean") state.privacyRedact = source.privacyRedaction;
+  if (typeof source.worktreeEnabled === "boolean") state.worktreeEnabled = source.worktreeEnabled;
+  if (Number.isInteger(source.authModeIndex)) state.authModeIndex = Math.max(0, source.authModeIndex);
   if (typeof source.toolPreset === "string") state.toolPreset = source.toolPreset;
   if (typeof source.mcpExposure === "string") state.mcpExposure = source.mcpExposure;
   if (typeof source.memlogDataDir === "string" && source.memlogDataDir) state.memlogDataDir = source.memlogDataDir;
@@ -3851,6 +3854,7 @@ function renderModelMenu() {
   if (search) {
     search.oninput = () => renderModelList(search.value);
     search.onkeydown = (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         popover.hidden = true;
       } else if (event.key === "Enter") {
@@ -6867,6 +6871,7 @@ function openExtensionDialog(request = {}) {
       if (event.target === overlay) finish({ cancelled: true });
     });
     overlay.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         finish({ cancelled: true });
@@ -7165,16 +7170,16 @@ async function sendSteer(conversation, text, attachments = [], skills = []) {
   renderSteeredTurn(conversation, submission);
   try {
     const response = await API.request("/api/chat/send", {
-    method: "POST",
-    timeout: 30000,
-    body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
-      streamingBehavior: "steer",
-      submissionId,
-      skills: [...(skills || [])]
-    })
-  });
-  syncConversationSession(conversation, response);
-  return response;
+      method: "POST",
+      timeout: 30000,
+      body: buildChatPayload(conversation, withSkillCommands(text, skills), attachments, {
+        streamingBehavior: "steer",
+        submissionId,
+        skills: [...(skills || [])]
+      })
+    });
+    syncConversationSession(conversation, response);
+    return response;
   } catch (error) {
     conversation.chatSubmissionRecords = (conversation.chatSubmissionRecords || []).filter((entry) => entry.submissionId !== submissionId);
     conversation.turns = conversation.turns.filter((turn) => turn.submissionId !== submissionId);
@@ -8239,6 +8244,9 @@ function bindEvents() {
     }
   });
   composer.addEventListener("keydown", (event) => {
+    // Never treat keys as commands while an IME composition is active
+    // (Enter confirms Chinese/Japanese candidates, it must not send).
+    if (event.isComposing || event.keyCode === 229) return;
     if (!$("slashPopover").hidden) {
       const buttons = $$("#slashPopover [data-slash]");
       if (event.key === "ArrowDown") {

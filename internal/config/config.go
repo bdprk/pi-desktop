@@ -1725,7 +1725,14 @@ type DesktopSettings struct {
 	// MemlogExe optionally pins the memlog binary location. When empty the
 	// executable is auto-detected (MEMLOG_EXE env, next to pi-desktop.exe,
 	// or PATH).
-	MemlogExe      string            `json:"memlogExe,omitempty"`
+	MemlogExe string `json:"memlogExe,omitempty"`
+	// PrivacyRedact toggles the local privacy-redaction switch shown in the
+	// composer settings. Persisted so the toggle survives restarts.
+	PrivacyRedact bool `json:"privacyRedact"`
+	// WorktreeEnabled toggles per-session Git worktree isolation in the UI.
+	WorktreeEnabled bool `json:"worktreeEnabled"`
+	// AuthModeIndex mirrors the composer auth-mode picker (0 = always allow).
+	AuthModeIndex  int               `json:"authModeIndex"`
 	Shortcuts      map[string]string `json:"shortcuts"`
 	SparkleEnabled bool              `json:"sparkleEnabled"`
 	AutoUpdate     bool              `json:"autoUpdate"`
@@ -1740,6 +1747,7 @@ func DefaultDesktopSettings() *DesktopSettings {
 		Codemode:       true,
 		MCPExposure:    ExposureCodemode,
 		MemlogEnabled:  true,
+		PrivacyRedact:  true,
 		Shortcuts:      DefaultShortcuts(),
 		SparkleEnabled: true,
 		AutoUpdate:     true,
@@ -1758,6 +1766,9 @@ func (d *DesktopSettings) UnmarshalJSON(data []byte) error {
 		Memlog          *bool             `json:"memlog"`
 		MemlogDataDir   *string           `json:"memlogDataDir"`
 		MemlogExe       *string           `json:"memlogExe"`
+		PrivacyRedact   *bool             `json:"privacyRedact"`
+		WorktreeEnabled *bool             `json:"worktreeEnabled"`
+		AuthModeIndex   *int              `json:"authModeIndex"`
 		Shortcuts       map[string]string `json:"shortcuts"`
 		SparkleEnabled  *bool             `json:"sparkleEnabled"`
 		AutoUpdate      *bool             `json:"autoUpdate"`
@@ -1794,6 +1805,19 @@ func (d *DesktopSettings) UnmarshalJSON(data []byte) error {
 	}
 	if w.MemlogExe != nil {
 		settings.MemlogExe = *w.MemlogExe
+	}
+	if w.PrivacyRedact != nil {
+		settings.PrivacyRedact = *w.PrivacyRedact
+	}
+	if w.WorktreeEnabled != nil {
+		settings.WorktreeEnabled = *w.WorktreeEnabled
+	}
+	if w.AuthModeIndex != nil {
+		index := *w.AuthModeIndex
+		if index < 0 {
+			index = 0
+		}
+		settings.AuthModeIndex = index
 	}
 	if w.Shortcuts != nil {
 		settings.Shortcuts = w.Shortcuts
