@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -813,5 +814,130 @@ func TestProjectFolderHelper(t *testing.T) {
 	}
 	if strings.ContainsAny(got, ":\\/") {
 		t.Fatalf("projectFolder contains separator: %q", got)
+	}
+}
+
+func TestUpdateProjectRenamesMovesAndGuards(t *testing.T) {
+	root := t.TempDir()
+	sessionsDir := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	third := filepath.Join(root, "third")
+
+	at := fixedNow()
+	writeJSONLines(t, filepath.Join(sessionsDir, "s1.jsonl"),
+		headerLine("upd-session", first, at),
+		messageLine("m1", "upd-session", "user", "hello", at.Add(time.Second), nil),
+	)
+
+	store, err := NewStore(StoreOptions{
+		SessionsDir:  sessionsDir,
+		Location:     testLocation,
+		Now:          fixedNow,
+		ScanInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	if err := store.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	if _, err := store.CreateProject("alpha", first); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	updated, err := store.UpdateProject(first, "beta", second)
+	if err != nil {
+		t.Fatalf("UpdateProject move: %v", err)
+	}
+	if updated.Name != "beta" || pathKey(updated.Path) != pathKey(second) {
+		t.Fatalf("updated = %#v", updated)
+	}
+	projects := store.Projects(ProjectSortManual)
+	if len(projects) != 1 || pathKey(projects[0].Path) != pathKey(second) {
+		t.Fatalf("projects after move = %#v", projects)
+	}
+
+	// Session assignments follow the project to its new path.
+	sessions := store.Sessions()
+	if len(sessions) != 1 || pathKey(sessions[0].ProjectPath) != pathKey(second) {
+		t.Fatalf("sessions after move = %#v", sessions)
+	}
+
+	// The old path is gone; updating it must fail.
+	if _, err := store.UpdateProject(first, "ghost", ""); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("UpdateProject(old path) err = %v, want ErrProjectNotFound", err)
+	}
+
+	// Moving onto another project's path is rejected.
+	if _, err := store.CreateProject("gamma", first); err != nil {
+		t.Fatalf("CreateProject gamma: %v", err)
+	}
+	if _, err := store.UpdateProject(second, "delta", first); err == nil {
+		t.Fatal("UpdateProject onto an existing project was accepted")
+	}
+
+	// An empty name keeps the current name while the path still moves.
+	kept, err := store.UpdateProject(second, "", third)
+	if err != nil {
+		t.Fatalf("UpdateProject keep name: %v", err)
+	}
+	if kept.Name != "beta" || pathKey(kept.Path) != pathKey(third) {
+		t.Fatalf("kept = %#v", kept)
+	}
+}
+
+func TestDeleteProjectHidesDerivedProject(t *testing.T) {
+	root := t.TempDir()
+	sessionsDir := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	projectDir := filepath.Join(root, "derived")
+
+	at := fixedNow()
+	writeJSONLines(t, filepath.Join(sessionsDir, "s1.jsonl"),
+		headerLine("derive-session", projectDir, at),
+		messageLine("m1", "derive-session", "user", "hello", at.Add(time.Second), nil),
+	)
+
+	store, err := NewStore(StoreOptions{
+		SessionsDir:  sessionsDir,
+		Location:     testLocation,
+		Now:          fixedNow,
+		ScanInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	if err := store.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	// The project is derived from the session cwd even without an explicit entry.
+	if projects := store.Projects(ProjectSortManual); len(projects) != 1 {
+		t.Fatalf("derived projects = %#v, want 1", projects)
+	}
+
+	if err := store.DeleteProject(projectDir); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	if projects := store.Projects(ProjectSortManual); len(projects) != 0 {
+		t.Fatalf("projects after delete = %#v, want none (derived project must not resurrect)", projects)
+	}
+
+	// Re-creating the same path brings it back.
+	if _, err := store.CreateProject("again", projectDir); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	projects := store.Projects(ProjectSortManual)
+	if len(projects) != 1 || projects[0].Name != "again" {
+		t.Fatalf("projects after recreate = %#v", projects)
 	}
 }

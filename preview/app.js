@@ -205,7 +205,16 @@ const STRINGS = {
   projectPath: ["源文件夹（绝对路径）", "Source folder (absolute path)"],
   projectNamePlaceholder: ["例如：memlog", "e.g. memlog"],
   createProject: ["创建项目", "Create project"],
+  editProject: ["编辑项目", "Edit project"],
   projectCreated: ["项目已创建", "Project created"],
+  projectSaved: ["项目设置已保存", "Project settings saved"],
+  projectRemoved: ["项目已移除", "Project removed"],
+  projectMenuEdit: ["本地项目设置", "Local project settings"],
+  projectMenuOpen: ["在资源管理器中打开", "Open in Explorer"],
+  projectMenuRemove: ["移除项目", "Remove project"],
+  projectRemoveQuestion: ["移除项目“{name}”？会话会保留，但项目归属会被清除。", "Remove “{name}”? Sessions stay, but their project assignment is cleared."],
+  projectActionFailed: ["项目操作失败：{message}", "Project action failed: {message}"],
+  projectPathInvalid: ["请输入有效的绝对路径", "Please enter a valid absolute path"],
   projectLocated: ["已定位项目", "Project located"],
   ctxWindow: ["上下文窗口", "Context window"],
   ctxMessages: ["消息", "Messages"],
@@ -1895,6 +1904,21 @@ async function loadSessionsWhenReady(maxAttempts = 40) {
   }
 }
 
+async function loadProjects() {
+  if (!state.backendOnline) return;
+  try {
+    const data = await API.request("/api/projects", { timeout: 4000 });
+    const projects = Array.isArray(data?.projects) ? data.projects : null;
+    if (projects) {
+      state.projects = projects.map(normalizeProject);
+      renderSidebar();
+      renderTopbar();
+    }
+  } catch {
+    // Keep the current list when the refresh fails.
+  }
+}
+
 async function loadModels() {
   if (state.modelsLoading) return;
   state.modelsLoading = true;
@@ -2129,6 +2153,13 @@ function renderSidebar() {
         const [moved] = state.projects.splice(fromIndex, 1);
         state.projects.splice(project.__index, 0, moved);
         renderSidebar();
+        if (state.backendOnline) {
+          API.request("/api/projects", {
+            method: "POST",
+            timeout: 5000,
+            body: { action: "reorder", paths: state.projects.map((item) => item.path).filter(Boolean) }
+          }).catch(() => {});
+        }
       }
     };
     row.onclick = () => {
@@ -5006,13 +5037,13 @@ async function openProjectMenu(project, anchorEl) {
   menu.style.left = `${Math.min(rect.right + 6, window.innerWidth - 210)}px`;
   menu.style.top = `${Math.min(rect.top, window.innerHeight - 190)}px`;
   menu.innerHTML = `
-    <button class="ctx-menu-item" data-pact="edit"><span>本地项目设置</span></button>
-    <button class="ctx-menu-item" data-pact="open"><span>在资源管理器中打开</span></button>
+    <button class="ctx-menu-item" data-pact="edit"><span>${escapeHtml(t("projectMenuEdit"))}</span></button>
+    <button class="ctx-menu-item" data-pact="open"><span>${escapeHtml(t("projectMenuOpen"))}</span></button>
     <div class="ctx-menu-sep"></div>
-    <button class="ctx-menu-item danger" data-pact="remove"><span>移除项目</span></button>
+    <button class="ctx-menu-item danger" data-pact="remove"><span>${escapeHtml(t("projectMenuRemove"))}</span></button>
   `;
   menu.querySelectorAll("[data-pact]").forEach((btn) => {
-    btn.onclick = () => {
+    btn.onclick = async () => {
       const act = btn.dataset.pact;
       menu.hidden = true;
       if (act === "edit") {
@@ -5020,10 +5051,24 @@ async function openProjectMenu(project, anchorEl) {
       } else if (act === "open") {
         runFileLocationAction("open", project.path);
       } else if (act === "remove") {
+        const confirmed = await openDialog({
+          title: t("projectMenuRemove"),
+          message: t("projectRemoveQuestion", { name: project.name })
+        });
+        if (!confirmed) return;
+        if (state.backendOnline) {
+          try {
+            await API.request(`/api/projects?path=${encodeURIComponent(project.path)}`, { method: "DELETE", timeout: 8000 });
+          } catch (error) {
+            showToast(t("projectActionFailed", { message: error?.message || String(error) }), "danger", 2600);
+            return;
+          }
+        }
         state.projects = state.projects.filter((p) => p.id !== project.id);
+        if (state.activeProjectId === project.id) state.activeProjectId = null;
         renderSidebar();
         renderTopbar();
-        showToast("已移除项目", "info", 1600);
+        showToast(t("projectRemoved"), "info", 1600);
       }
     };
   });
@@ -5032,12 +5077,13 @@ async function openProjectMenu(project, anchorEl) {
 function openEditProjectModal(project) {
   const modal = $("modalProject");
   modal.dataset.editId = project ? project.id : "";
+  modal.dataset.editPath = project ? project.path : "";
   const titleEl = modal.querySelector(".modal-head span");
-  if (titleEl) titleEl.textContent = project ? "编辑项目" : "创建项目";
+  if (titleEl) titleEl.textContent = project ? t("editProject") : t("projectModalTitle");
   $("inpProjName").value = project ? project.name : "";
   $("inpProjPath").value = project ? project.path : "";
   const saveBtn = $("btnCreateProject");
-  if (saveBtn) saveBtn.textContent = project ? "保存" : "创建项目";
+  if (saveBtn) saveBtn.textContent = project ? t("save") : t("createProject");
   modal.hidden = false;
   $("inpProjName").focus();
 }
@@ -7980,31 +8026,63 @@ function bindEvents() {
   $("btnNewProject").onclick = () => openEditProjectModal(null);
   $("btnCloseProject").onclick = () => { $("modalProject").hidden = true; };
   $("btnBrowseProjectPath").onclick = browseProjectDirectory;
-  $("btnCreateProject").onclick = () => {
+  $("btnCreateProject").onclick = async () => {
     const name = $("inpProjName").value.trim();
     const path = $("inpProjPath").value.trim();
     if (!name || !path) return;
-    const editId = $("modalProject").dataset.editId;
-    if (editId) {
-      const target = state.projects.find((p) => p.id === editId);
-      if (target) {
-        target.name = name;
-        target.path = path;
-      }
-      $("modalProject").dataset.editId = "";
-      $("modalProject").hidden = true;
-      renderSidebar();
-      renderTopbar();
-      showToast("项目设置已保存", "success", 1400);
+    if (!isAbsoluteLocalPath(path)) {
+      showToast(t("projectPathInvalid"), "danger", 2200);
       return;
     }
-    state.projects.push({ id: `p_${Date.now()}`, name, path });
-    state.activeProjectId = state.projects[state.projects.length - 1].id;
-    $("inpProjName").value = "";
-    $("inpProjPath").value = "";
-    $("modalProject").hidden = true;
-    renderSidebar();
-    showToast(t("projectCreated"), "success", 1400);
+    const modal = $("modalProject");
+    const editId = modal.dataset.editId;
+    const editPath = modal.dataset.editPath || "";
+    const button = $("btnCreateProject");
+    if (!state.backendOnline) {
+      // Static preview mode: keep projects in memory only.
+      if (editId) {
+        const target = state.projects.find((p) => p.id === editId);
+        if (target) {
+          target.name = name;
+          target.path = path;
+        }
+        showToast(t("projectSaved"), "success", 1400);
+      } else {
+        state.projects.push({ id: `p_${Date.now()}`, name, path });
+        state.activeProjectId = state.projects[state.projects.length - 1].id;
+        showToast(t("projectCreated"), "success", 1400);
+      }
+      modal.dataset.editId = "";
+      modal.dataset.editPath = "";
+      $("inpProjName").value = "";
+      $("inpProjPath").value = "";
+      modal.hidden = true;
+      renderSidebar();
+      renderTopbar();
+      return;
+    }
+    button.disabled = true;
+    try {
+      const body = editId
+        ? { action: "update", path: editPath, newName: name, newPath: path }
+        : { action: "create", name, path };
+      await API.request("/api/projects", { method: "POST", timeout: 8000, body });
+      modal.dataset.editId = "";
+      modal.dataset.editPath = "";
+      $("inpProjName").value = "";
+      $("inpProjPath").value = "";
+      modal.hidden = true;
+      if (!editId) {
+        const created = state.projects.find((p) => p.path === path);
+        if (created) state.activeProjectId = created.id;
+      }
+      await loadProjects();
+      showToast(editId ? t("projectSaved") : t("projectCreated"), "success", 1400);
+    } catch (error) {
+      showToast(t("projectActionFailed", { message: error?.message || String(error) }), "danger", 2600);
+    } finally {
+      button.disabled = false;
+    }
   };
   $("modalProject").addEventListener("click", (event) => {
     if (event.target === $("modalProject")) $("modalProject").hidden = true;

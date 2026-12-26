@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,6 +181,21 @@ func TestBridgeSmoke(t *testing.T) {
 	status, project := request("POST", "/api/projects", map[string]any{"name": "Smoke Project", "path": projectDir})
 	if status != 200 || project["ok"] != true {
 		t.Fatalf("project status=%d payload=%v", status, project)
+	}
+
+	status, updatedProject := request("POST", "/api/projects", map[string]any{"action": "update", "path": projectDir, "newName": "Smoke Project Renamed"})
+	if status != 200 || updatedProject["ok"] != true || updatedProject["name"] != "Smoke Project Renamed" {
+		t.Fatalf("project update status=%d payload=%v", status, updatedProject)
+	}
+
+	movedDir := filepath.Join(t.TempDir(), "moved")
+	status, updatedProject = request("POST", "/api/projects", map[string]any{"action": "update", "path": projectDir, "newName": "Smoke Project", "newPath": movedDir})
+	if status != 200 || updatedProject["ok"] != true {
+		t.Fatalf("project move status=%d payload=%v", status, updatedProject)
+	}
+	status, _ = request("DELETE", "/api/projects?path="+url.QueryEscape(movedDir), nil)
+	if status != 200 {
+		t.Fatalf("project cleanup status=%d", status)
 	}
 
 	status, pin := request("POST", "/api/sessions/action", map[string]any{"action": "pin", "sessionId": sessionID})

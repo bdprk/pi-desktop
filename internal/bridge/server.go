@@ -1476,6 +1476,7 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 		Name    string   `json:"name"`
 		Path    string   `json:"path"`
 		NewName string   `json:"newName"`
+		NewPath string   `json:"newPath"`
 		Paths   []string `json:"paths"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
@@ -1511,6 +1512,21 @@ func (s *Server) handleProjectCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "rename"})
+	case "update":
+		project, err := s.sessions.UpdateProject(req.Path, firstNonEmpty(req.NewName, req.Name), req.NewPath)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"action":       "update",
+			"project":      project,
+			"id":           project.ID,
+			"name":         project.Name,
+			"path":         project.Path,
+			"sessionCount": project.SessionCount,
+		})
 	case "reorder":
 		if err := s.sessions.ReorderProjects(req.Paths); err != nil {
 			writeStoreError(w, err)
