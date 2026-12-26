@@ -1919,6 +1919,33 @@ async function loadSessionsWhenReady(maxAttempts = 40) {
   }
 }
 
+let sessionsRefreshTimer = null;
+
+// The bridge publishes bridge_status(status=sessions_updated) when the session
+// index changes (e.g. the initial background scan finishes after bootstrap).
+// Refresh the sidebar then, otherwise the list stays stale until a reload.
+function scheduleSessionsRefresh() {
+  if (!state.backendOnline || sessionsRefreshTimer) return;
+  sessionsRefreshTimer = setTimeout(() => {
+    sessionsRefreshTimer = null;
+    void refreshSessionsFromBackend();
+  }, 600);
+}
+
+async function refreshSessionsFromBackend() {
+  try {
+    const data = await API.request("/api/sessions", { timeout: 6000 });
+    const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+    const projects = Array.isArray(data?.projects) ? data.projects : null;
+    if (sessions.length) mergeConversationList(sessions);
+    if (projects) state.projects = projects.map(normalizeProject);
+    ensureState();
+    renderAll();
+  } catch {
+    // Keep the current list when the refresh fails.
+  }
+}
+
 async function loadProjects() {
   if (!state.backendOnline) return;
   try {
@@ -4877,6 +4904,9 @@ function archiveConversation(conversation) {
       state.conversations.unshift(fresh);
       state.activeConvId = fresh.id;
     }
+    // Keep the "New Conversation" target in sync with the conversation shown.
+    const successor = activeConv();
+    if (successor?.projectId) state.activeProjectId = successor.projectId;
   }
   renderAll();
   showToast(t("archivedToast"), "info", 1500);
@@ -4909,6 +4939,9 @@ async function deleteConversationById(id) {
       state.conversations.unshift(fresh);
       state.activeConvId = fresh.id;
     }
+    // Keep the "New Conversation" target in sync with the conversation shown.
+    const successor = activeConv();
+    if (successor?.projectId) state.activeProjectId = successor.projectId;
   }
   sessionAction("delete", { sessionId: conversation.sessionId || id });
   renderAll();
@@ -6680,6 +6713,7 @@ function handleChatEvent(event) {
       break;
     case "bridge_status":
       syncBridgeStatus(event);
+      if (event.status === "sessions_updated") scheduleSessionsRefresh();
       if (event.status === "title_updated" && event.sessionId && event.title) {
         const conv = state.conversations.find((c) => !c.titleChangedManually && (c.id === event.sessionId || c.sessionId === event.sessionId));
         if (conv && applyConversationTitle(conv, event.title)) {
