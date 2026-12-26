@@ -278,6 +278,10 @@ button { background: none; border: 0; cursor: pointer; }
   transition: transform var(--dur-fast) var(--ease);
 }
 .new-chat-btn:active { transform: scale(0.985); }
+.new-chat-project {
+  margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted-dim);
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .section-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 14px 10px 6px;

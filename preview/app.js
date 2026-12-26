@@ -2212,6 +2212,13 @@ function renderSidebar() {
   refreshTooltips(pinned);
   refreshTooltips(recent);
   refreshTooltips(projects);
+  // Show which project the main "New Conversation" button creates in.
+  const newChatProject = $("newChatProject");
+  if (newChatProject) {
+    const targetId = state.activeProjectId || state.projects?.[0]?.id || null;
+    const targetProject = (state.projects || []).find((item) => item.id === targetId);
+    newChatProject.textContent = targetProject ? targetProject.name : "";
+  }
 }
 
 function renderTopbar() {
