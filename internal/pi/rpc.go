@@ -47,12 +47,11 @@ func Start(ctx context.Context, opts LaunchOptions) (*Client, error) {
 	}
 	if opts.Thinking != "" {
 		level := strings.ToLower(strings.TrimSpace(opts.Thinking))
-		switch level {
-		case "ultra", "max":
+		if level == "ultra" {
 			level = "xhigh"
 		}
 		switch level {
-		case "off", "minimal", "low", "medium", "high", "xhigh":
+		case "off", "minimal", "low", "medium", "high", "xhigh", "max":
 			args = append(args, "--thinking", level)
 		}
 	}

@@ -241,6 +241,10 @@ const STRINGS = {
   thinkingMedium: ["中", "Medium"],
   thinkingHigh: ["高", "High"],
   thinkingUltra: ["极高", "Ultra"],
+  thinkingMinimal: ["最低", "Minimal"],
+  thinkingXhigh: ["极高", "XHigh"],
+  thinkingMax: ["最高", "Max"],
+  modelDone: ["完成", "Done"],
   chooseModel: ["选择模型", "Choose model"],
   searchModels: ["搜索模型…", "Search models…"],
   noModels: ["暂无可用模型", "No models available"],
@@ -1301,9 +1305,15 @@ function normalizeModel(raw = {}, index = 0) {
   const provider = raw.provider || raw.providerName || "custom";
   const id = raw.id || raw.model || `model_${index + 1}`;
   const nativeThink = Boolean(raw.nativeThink ?? raw.reasoning ?? raw.supportsThinking ?? (Array.isArray(raw.efforts) && raw.efforts.length));
-  const efforts = Array.isArray(raw.efforts)
+  // Prefer the levels the backend derived from the model's thinkingLevelMap so
+  // the picker only ever shows levels pi will actually send; fall back to the
+  // classic ladder for models without map data.
+  const efforts = Array.isArray(raw.efforts) && raw.efforts.length
     ? raw.efforts
-    : nativeThink ? ["off", "low", "medium", "high", "ultra"] : [];
+    : Array.isArray(raw.thinkingLevels) && raw.thinkingLevels.length
+      ? raw.thinkingLevels
+      : nativeThink ? ["off", "low", "medium", "high", "ultra"] : [];
+  const defaultIdx = efforts.indexOf("medium");
   return {
     id: String(id),
     name: raw.name || raw.displayName || `${id} (${provider})`,
@@ -1314,7 +1324,7 @@ function normalizeModel(raw = {}, index = 0) {
     contextWindow: Number(raw.contextWindow ?? raw.context_window ?? 0) || 0,
     source: raw.source || raw.origin || "",
     efforts,
-    effortIdx: Number.isInteger(raw.effortIdx) ? raw.effortIdx : Math.max(0, Math.min(efforts.length - 1, 2))
+    effortIdx: Number.isInteger(raw.effortIdx) ? raw.effortIdx : Math.max(0, defaultIdx >= 0 ? defaultIdx : Math.floor((efforts.length - 1) / 2))
   };
 }
 
@@ -3780,9 +3790,12 @@ function renderAuthMenu() {
 function effortLabel(value) {
   const map = {
     "off": t("thinkingOff"),
+    "minimal": t("thinkingMinimal"),
     "low": t("thinkingLow"),
     "medium": t("thinkingMedium"),
     "high": t("thinkingHigh"),
+    "xhigh": t("thinkingXhigh"),
+    "max": t("thinkingMax"),
     "ultra": t("thinkingUltra"),
     "低": t("thinkingLow"),
     "中": t("thinkingMedium"),
@@ -3868,14 +3881,13 @@ function renderModelList(query = "") {
       if (!Number.isInteger(index) || !state.models[index]) return;
       state.modelIndex = index;
       persistPrefs();
-      // Keep the picker open so the thinking level of the newly picked model
-      // can be chosen in the same pass; choosing a level (or closing) is the
-      // confirm step. Models without effort levels close immediately.
+      // Picking a model only selects it: the picker stays open so the thinking
+      // level can be chosen in the same pass. Only a level button or Done
+      // confirms and closes, so a model pick is never a premature confirm.
       renderModelList($("modelSearchInput")?.value || "");
       renderModelEffortFooter(state.models[index]);
       updateModelTriggerLabel();
-      const efforts = Array.isArray(state.models[index].efforts) ? state.models[index].efforts : [];
-      if (!efforts.length) $("modelPopover").hidden = true;
+      $("modelEffortFooter")?.scrollIntoView({ block: "nearest" });
     };
   });
 }
@@ -3884,18 +3896,23 @@ function renderModelEffortFooter(model) {
   const footer = $("modelEffortFooter");
   if (!footer || !model) return;
   const efforts = Array.isArray(model.efforts) ? model.efforts : [];
-  if (!efforts.length) {
-    footer.innerHTML = `<div class="model-effort-empty">${t("noThinking")}</div>`;
-    return;
-  }
-  const current = Math.max(0, Math.min(Number(model.effortIdx) || 0, efforts.length - 1));
-  footer.innerHTML = `
+  const head = `
     <div class="model-effort-head">
       <span>${t("thinkingLevel")}</span>
-    </div>
+      <button type="button" class="model-done-btn" data-model-done>${escapeHtml(t("modelDone"))}</button>
+    </div>`;
+  if (!efforts.length) {
+    footer.innerHTML = `${head}<div class="model-effort-empty">${t("noThinking")}</div>`;
+  } else {
+    const current = Math.max(0, Math.min(Number(model.effortIdx) || 0, efforts.length - 1));
+    footer.innerHTML = `${head}
     <div class="effort-segments">
       ${efforts.map((effort, index) => `<button type="button" class="effort-segment${index === current ? " active" : ""}" data-effort-index="${index}">${escapeHtml(effortLabel(effort))}</button>`).join("")}
     </div>`;
+  }
+  footer.querySelector("[data-model-done]")?.addEventListener("click", () => {
+    $("modelPopover").hidden = true;
+  });
   footer.querySelectorAll("[data-effort-index]").forEach((button) => {
     button.onclick = () => {
       const index = Number(button.dataset.effortIndex);
@@ -4073,7 +4090,7 @@ function renderSettingsPane() {
         apiKey: $("mApiKey").value,
         api: state.newModel.api,
         nativeThink: state.newModel.nativeThink,
-        efforts: state.newModel.nativeThink ? ["off", "low", "medium", "high", "ultra"] : [],
+        efforts: state.newModel.nativeThink ? ["off", "minimal", "low", "medium", "high"] : [],
         effortIdx: state.newModel.nativeThink ? 3 : 0,
         source: "manual"
       }, state.models.length);
@@ -5508,7 +5525,7 @@ function currentThinkingLevel() {
     "极高": "xhigh",
     "最大": "xhigh",
     "ultra": "xhigh",
-    "max": "xhigh"
+    "max": "max"
   };
   return aliases[raw] || raw;
 }
