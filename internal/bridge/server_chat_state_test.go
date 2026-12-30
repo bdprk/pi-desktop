@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -287,6 +288,187 @@ func TestChatManagerKeepsIndependentPiProcessPerSession(t *testing.T) {
 	manager.mu.Unlock()
 	if sessionCount != 2 {
 		t.Fatalf("active pi sessions = %d, want 2", sessionCount)
+	}
+}
+
+func TestChatSendNewConversationDoesNotReuseFocusedSession(t *testing.T) {
+	root := testTempDir(t)
+	server := &Server{}
+	manager := newChatManager(context.Background(), server)
+	server.chat = manager
+	defer manager.Close()
+
+	focusedClient := newScriptedRPCClient()
+	focusedState := &chatSessionState{
+		key:            "id:session-existing",
+		conversationID: "c_existing",
+		client:         focusedClient,
+		sessionID:      "session-existing",
+		sessionPath:    filepath.Join(root, "existing.jsonl"),
+		cwd:            root,
+		lastActive:     time.Now(),
+	}
+	manager.mu.Lock()
+	manager.sessions[focusedState.key] = focusedState
+	manager.focusedKey = focusedState.key
+	manager.mu.Unlock()
+	go manager.consume(focusedClient, focusedState, chatSessionInfo{
+		ConversationID: focusedState.conversationID,
+		SessionID:      focusedState.sessionID,
+		SessionPath:    focusedState.sessionPath,
+		Cwd:            focusedState.cwd,
+	})
+
+	var launched []*scriptedRPCClient
+	manager.startRPC = func(_ context.Context, opts pi.LaunchOptions) (piRPCClient, error) {
+		client := newScriptedRPCClient()
+		launched = append(launched, client)
+		idx := len(launched)
+		go func() {
+			for cmd := range client.sent {
+				switch cmd["type"] {
+				case "get_state":
+					respondToSentCommand(t, client, cmd, map[string]any{
+						"sessionId":   "new-sess-" + string(rune('0'+idx)),
+						"sessionFile": filepath.Join(root, "new-"+string(rune('0'+idx))+".jsonl"),
+					})
+				case "prompt":
+					respondToSentCommand(t, client, cmd, map[string]any{"disposition": "started"})
+				}
+			}
+		}()
+		return client, nil
+	}
+
+	_, events, cancel := manager.Attach(0, true)
+	defer cancel()
+
+	// Case 1: brand-new conversation with conversationId only.
+	rec1 := chatRequest(t, server.handleChatSend, `{"conversationId":"c_new_1","cwd":"`+filepath.ToSlash(root)+`","message":"hello new"}`)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("new conv with conversationId: status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	// Case 2: completely unqualified new conversation (no sessionId, no sessionPath, no conversationId).
+	rec2 := chatRequest(t, server.handleChatSend, `{"cwd":"`+filepath.ToSlash(root)+`","message":"hello anonymous"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("anonymous new conv: status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	if len(launched) != 2 {
+		t.Fatalf("launched new pi processes = %d, want 2", len(launched))
+	}
+	select {
+	case cmd := <-focusedClient.sent:
+		t.Fatalf("new conversation leaked into focused session with command %#v", cmd)
+	default:
+	}
+
+	// Verify ClientFor still resolves c_new_1 even after syncPiSessionState moved its key to path:...
+	gotClient, gotInfo, err := manager.ClientFor(ChatRequest{ConversationID: "c_new_1"})
+	if err != nil || gotClient != launched[0] || gotInfo.ConversationID != "c_new_1" {
+		t.Fatalf("ClientFor(c_new_1) = %p, %+v, %v; want %p", gotClient, gotInfo, err, launched[0])
+	}
+
+	// Verify SSE bridge_status(started) carried conversationId for c_new_1.
+	deadline := time.After(3 * time.Second)
+	foundConvEvent := false
+	for !foundConvEvent {
+		select {
+		case ev := <-events:
+			var decoded map[string]any
+			if json.Unmarshal(ev.Data, &decoded) == nil &&
+				rawString(decoded, "type") == "bridge_status" &&
+				rawString(decoded, "status") == "started" &&
+				rawString(decoded, "conversationId") == "c_new_1" {
+				foundConvEvent = true
+			}
+		case <-deadline:
+			t.Fatal("did not receive bridge_status(started) tagged with conversationId=c_new_1")
+		}
+	}
+}
+
+func TestChatSendSyncsModelAndThinkingOnExistingIdleSession(t *testing.T) {
+	root := testTempDir(t)
+	server := &Server{}
+	manager := newChatManager(context.Background(), server)
+	server.chat = manager
+	defer manager.Close()
+
+	client := newScriptedRPCClient()
+	state := &chatSessionState{
+		key:            "id:session-sync",
+		conversationID: "c_sync",
+		client:         client,
+		sessionID:      "session-sync",
+		sessionPath:    filepath.Join(root, "sync.jsonl"),
+		cwd:            root,
+		model:          map[string]any{"provider": "anthropic", "id": "claude-sonnet"},
+		thinkingLevel:  "medium",
+		lastActive:     time.Now(),
+	}
+	manager.mu.Lock()
+	manager.sessions[state.key] = state
+	manager.focusedKey = state.key
+	manager.mu.Unlock()
+	go manager.consume(client, state, chatSessionInfo{
+		ConversationID: state.conversationID,
+		SessionID:      state.sessionID,
+		SessionPath:    state.sessionPath,
+		Cwd:            state.cwd,
+	})
+
+	var recorded []map[string]any
+	var recMu sync.Mutex
+	go func() {
+		for cmd := range client.sent {
+			recMu.Lock()
+			recorded = append(recorded, cmd)
+			recMu.Unlock()
+			switch cmd["type"] {
+			case "set_model":
+				respondToSentCommand(t, client, cmd, map[string]any{
+					"provider": cmd["provider"],
+					"id":       cmd["modelId"],
+				})
+			case "set_thinking_level":
+				respondToSentCommand(t, client, cmd, map[string]any{})
+			case "prompt":
+				respondToSentCommand(t, client, cmd, map[string]any{"disposition": "started"})
+				client.events <- pi.RPCEvent{Type: "agent_settled", Raw: map[string]any{"type": "agent_settled"}}
+			}
+		}
+	}()
+
+	rec := chatRequest(t, server.handleChatSend, `{"sessionId":"session-sync","provider":"openai","modelId":"gpt-5","thinking":"high","message":"first with new model"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first send status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Wait for agent_settled to mark session idle again.
+	deadline := time.Now().Add(2 * time.Second)
+	for manager.RunningFor(client) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	rec2 := chatRequest(t, server.handleChatSend, `{"sessionId":"session-sync","provider":"openai","modelId":"gpt-5","thinking":"high","message":"second same model"}`)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second send status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	recMu.Lock()
+	defer recMu.Unlock()
+	if len(recorded) != 4 {
+		t.Fatalf("commands = %d (%#v), want 4 [set_model, set_thinking_level, prompt, prompt]", len(recorded), recorded)
+	}
+	if recorded[0]["type"] != "set_model" || recorded[0]["provider"] != "openai" || recorded[0]["modelId"] != "gpt-5" {
+		t.Fatalf("cmd[0] = %#v, want set_model openai/gpt-5", recorded[0])
+	}
+	if recorded[1]["type"] != "set_thinking_level" || recorded[1]["level"] != "high" {
+		t.Fatalf("cmd[1] = %#v, want set_thinking_level high", recorded[1])
+	}
+	if recorded[2]["type"] != "prompt" || recorded[3]["type"] != "prompt" {
+		t.Fatalf("cmd[2..3] = %#v, %#v; want prompt, prompt", recorded[2], recorded[3])
 	}
 }
 

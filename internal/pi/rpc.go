@@ -48,7 +48,7 @@ func Start(ctx context.Context, opts LaunchOptions) (*Client, error) {
 	if opts.Thinking != "" {
 		level := strings.ToLower(strings.TrimSpace(opts.Thinking))
 		if level == "ultra" {
-			level = "xhigh"
+			level = "max"
 		}
 		switch level {
 		case "off", "minimal", "low", "medium", "high", "xhigh", "max":
