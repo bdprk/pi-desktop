@@ -293,6 +293,34 @@ func (r ChatRequest) modelRef() string {
 	return strings.TrimSpace(r.ModelID)
 }
 
+func (r ChatRequest) modelProviderAndID() (string, string) {
+	provider := strings.TrimSpace(r.Provider)
+	modelID := strings.TrimSpace(r.ModelID)
+	if provider != "" && modelID != "" {
+		if idx := strings.Index(modelID, "/"); idx > 0 {
+			if strings.EqualFold(modelID[:idx], provider) {
+				modelID = modelID[idx+1:]
+			}
+		}
+		return provider, modelID
+	}
+	ref := strings.TrimSpace(r.Model)
+	if ref == "" {
+		ref = modelID
+	}
+	if idx := strings.Index(ref, "/"); idx > 0 {
+		if provider == "" {
+			provider = strings.TrimSpace(ref[:idx])
+		}
+		if modelID == "" {
+			modelID = strings.TrimSpace(ref[idx+1:])
+		}
+	} else if modelID == "" {
+		modelID = ref
+	}
+	return provider, modelID
+}
+
 func (r ChatRequest) thinkingLevel() string {
 	value := strings.ToLower(firstNonEmpty(r.Thinking, r.ThinkingLevel))
 	switch value {
@@ -2283,6 +2311,8 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	unlockSend := s.chat.LockSend(client)
+	defer unlockSend()
 	payload := map[string]any{"type": "prompt", "message": message}
 	if len(req.Images) > 0 {
 		payload["images"] = req.Images
@@ -2290,6 +2320,14 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	if behavior == "" && s.chat.RunningFor(client) {
 		writeError(w, http.StatusConflict, "pi session is already running; specify streamingBehavior 'steer' or 'followUp'")
 		return
+	}
+	if behavior == "" {
+		if updated, syncErr := s.chat.SyncModelAndThinking(client, req); syncErr != nil {
+			writeChatError(w, syncErr)
+			return
+		} else {
+			info = updated
+		}
 	}
 	if behavior != "" {
 		payload["streamingBehavior"] = behavior
@@ -2321,12 +2359,13 @@ func (s *Server) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		s.maybeGenerateTitle(info.SessionID, titleSeed, "")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"accepted":    true,
-		"disposition": disposition,
-		"sessionId":   info.SessionID,
-		"sessionPath": info.SessionPath,
-		"running":     s.chat.RunningFor(client),
+		"ok":             true,
+		"accepted":       true,
+		"disposition":    disposition,
+		"conversationId": info.ConversationID,
+		"sessionId":      info.SessionID,
+		"sessionPath":    info.SessionPath,
+		"running":        s.chat.RunningFor(client),
 	})
 }
 
@@ -2367,12 +2406,13 @@ func (s *Server) handleChatFollowUp(w http.ResponseWriter, r *http.Request) {
 		publishChatSubmission(s.chat, client, info, message, req.Images, "followUp", req.SubmissionID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"accepted":    true,
-		"disposition": disposition,
-		"sessionId":   info.SessionID,
-		"sessionPath": info.SessionPath,
-		"running":     s.chat.RunningFor(client),
+		"ok":             true,
+		"accepted":       true,
+		"disposition":    disposition,
+		"conversationId": info.ConversationID,
+		"sessionId":      info.SessionID,
+		"sessionPath":    info.SessionPath,
+		"running":        s.chat.RunningFor(client),
 	})
 }
 
@@ -2434,6 +2474,7 @@ func publishChatSubmission(manager *chatManager, client piRPCClient, info chatSe
 	}
 	sessionID := info.SessionID
 	sessionPath := info.SessionPath
+	conversationID := info.ConversationID
 	manager.mu.Lock()
 	if state := manager.sessionByClientLocked(client); state != nil {
 		if sessionID == "" {
@@ -2441,6 +2482,9 @@ func publishChatSubmission(manager *chatManager, client piRPCClient, info chatSe
 		}
 		if sessionPath == "" {
 			sessionPath = state.sessionPath
+		}
+		if conversationID == "" {
+			conversationID = state.conversationID
 		}
 	}
 	manager.mu.Unlock()
@@ -2450,6 +2494,7 @@ func publishChatSubmission(manager *chatManager, client piRPCClient, info chatSe
 		"kind":              kind,
 		"streamingBehavior": behavior,
 		"message":           message,
+		"conversationId":    conversationID,
 		"sessionId":         sessionID,
 		"sessionPath":       sessionPath,
 		"at":                time.Now(),
@@ -2563,13 +2608,14 @@ func (s *Server) handleChatFork(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleChatUIReply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID          string `json:"id"`
-		Value       string `json:"value"`
-		Confirmed   *bool  `json:"confirmed"`
-		Approved    *bool  `json:"approved"`
-		Cancelled   bool   `json:"cancelled"`
-		SessionID   string `json:"sessionId"`
-		SessionPath string `json:"sessionPath"`
+		ID             string `json:"id"`
+		Value          string `json:"value"`
+		Confirmed      *bool  `json:"confirmed"`
+		Approved       *bool  `json:"approved"`
+		Cancelled      bool   `json:"cancelled"`
+		ConversationID string `json:"conversationId"`
+		SessionID      string `json:"sessionId"`
+		SessionPath    string `json:"sessionPath"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
@@ -2579,7 +2625,11 @@ func (s *Server) handleChatUIReply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "id is required")
 		return
 	}
-	client, _, err := s.chat.ClientFor(ChatRequest{SessionID: req.SessionID, SessionPath: req.SessionPath})
+	client, _, err := s.chat.ClientFor(ChatRequest{
+		ConversationID: req.ConversationID,
+		SessionID:      req.SessionID,
+		SessionPath:    req.SessionPath,
+	})
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -2959,23 +3009,25 @@ func sortDiscoveredModels(models []DiscoveredModel) {
 // ---------------------------------------------------------------------------
 
 type chatSessionInfo struct {
-	SessionID     string
-	SessionPath   string
-	Cwd           string
-	Model         any
-	ThinkingLevel string
+	ConversationID string
+	SessionID      string
+	SessionPath    string
+	Cwd            string
+	Model          any
+	ThinkingLevel  string
 }
 
 // ChatStatus is returned by GET /api/chat/status and the SSE ready event.
 type ChatStatus struct {
-	Active        bool   `json:"active"`
-	Running       bool   `json:"running"`
-	SessionID     string `json:"sessionId,omitempty"`
-	SessionPath   string `json:"sessionPath,omitempty"`
-	Cwd           string `json:"cwd,omitempty"`
-	Model         any    `json:"model,omitempty"`
-	ThinkingLevel string `json:"thinkingLevel,omitempty"`
-	EventID       uint64 `json:"eventId"`
+	Active         bool   `json:"active"`
+	Running        bool   `json:"running"`
+	ConversationID string `json:"conversationId,omitempty"`
+	SessionID      string `json:"sessionId,omitempty"`
+	SessionPath    string `json:"sessionPath,omitempty"`
+	Cwd            string `json:"cwd,omitempty"`
+	Model          any    `json:"model,omitempty"`
+	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
+	EventID        uint64 `json:"eventId"`
 }
 
 // ChatEvent is one event in the SSE fan-out buffer.
@@ -2998,34 +3050,37 @@ type pendingCommand struct {
 }
 
 type chatSessionState struct {
-	key           string
-	client        piRPCClient
-	sessionID     string
-	sessionPath   string
-	cwd           string
-	skills        []string
-	model         any
-	thinkingLevel string
-	running       bool
-	runEpoch      uint64
-	workspaceSeq  uint64
-	lastActive    time.Time
+	sendMu         sync.Mutex
+	key            string
+	conversationID string
+	client         piRPCClient
+	sessionID      string
+	sessionPath    string
+	cwd            string
+	skills         []string
+	model          any
+	thinkingLevel  string
+	running        bool
+	runEpoch       uint64
+	workspaceSeq   uint64
+	lastActive     time.Time
 }
 
 type chatManager struct {
 	ctx    context.Context
 	server *Server
 
-	lifecycleMu sync.Mutex
-	mu          sync.Mutex
-	startRPC    func(context.Context, pi.LaunchOptions) (piRPCClient, error)
-	sessions    map[string]*chatSessionState
-	focusedKey  string
-	eventID     uint64
-	history     []ChatEvent
-	subs        map[chan ChatEvent]struct{}
-	pending     map[string]pendingCommand
-	nextCommand uint64
+	lifecycleMu    sync.Mutex
+	mu             sync.Mutex
+	startRPC       func(context.Context, pi.LaunchOptions) (piRPCClient, error)
+	sessions       map[string]*chatSessionState
+	focusedKey     string
+	eventID        uint64
+	history        []ChatEvent
+	subs           map[chan ChatEvent]struct{}
+	pending        map[string]pendingCommand
+	nextCommand    uint64
+	nextSessionSeq uint64
 }
 
 func newChatManager(ctx context.Context, server *Server) *chatManager {
@@ -3069,14 +3124,15 @@ func (m *chatManager) statusLocked(session *chatSessionState) ChatStatus {
 		return ChatStatus{EventID: m.eventID}
 	}
 	return ChatStatus{
-		Active:        session.client != nil,
-		Running:       session.running,
-		SessionID:     session.sessionID,
-		SessionPath:   session.sessionPath,
-		Cwd:           session.cwd,
-		Model:         session.model,
-		ThinkingLevel: session.thinkingLevel,
-		EventID:       m.eventID,
+		Active:         session.client != nil,
+		Running:        session.running,
+		ConversationID: session.conversationID,
+		SessionID:      session.sessionID,
+		SessionPath:    session.sessionPath,
+		Cwd:            session.cwd,
+		Model:          session.model,
+		ThinkingLevel:  session.thinkingLevel,
+		EventID:        m.eventID,
 	}
 }
 
@@ -3116,8 +3172,11 @@ func (m *chatManager) sessionByClientLocked(client piRPCClient) *chatSessionStat
 func (m *chatManager) findSessionLocked(sessionID, sessionPath string) *chatSessionState {
 	sessionID = strings.TrimSpace(sessionID)
 	sessionPath = strings.TrimSpace(sessionPath)
+	// Never fall back to focusedSessionLocked when no identifier is provided;
+	// doing so would route a new or unqualified conversation into an unrelated
+	// active pi process.
 	if sessionID == "" && sessionPath == "" {
-		return m.focusedSessionLocked()
+		return nil
 	}
 	for _, session := range m.sessions {
 		if session == nil || session.client == nil {
@@ -3134,7 +3193,20 @@ func (m *chatManager) findSessionLocked(sessionID, sessionPath string) *chatSess
 			if session.key == "new-id:"+normalized || session.key == "id:"+normalized {
 				return session
 			}
+			if session.conversationID != "" && strings.EqualFold(sessionID, session.conversationID) {
+				return session
+			}
 		}
+	}
+	return nil
+}
+
+func (m *chatManager) findSessionForRequestLocked(req ChatRequest) *chatSessionState {
+	if found := m.findSessionLocked(req.sessionID(), req.sessionPath()); found != nil {
+		return found
+	}
+	if convID := strings.TrimSpace(req.ConversationID); convID != "" && convID != strings.TrimSpace(req.sessionID()) {
+		return m.findSessionLocked(convID, "")
 	}
 	return nil
 }
@@ -3148,18 +3220,22 @@ func (m *chatManager) StatusFor(sessionID, sessionPath string) ChatStatus {
 func (m *chatManager) ClientFor(req ChatRequest) (piRPCClient, chatSessionInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	session := m.findSessionLocked(req.sessionID(), req.sessionPath())
+	session := m.findSessionForRequestLocked(req)
 	if session == nil {
 		return nil, chatSessionInfo{}, errors.New("no active pi session for this conversation; send a prompt first")
+	}
+	if convID := strings.TrimSpace(req.ConversationID); convID != "" && session.conversationID == "" {
+		session.conversationID = convID
 	}
 	session.lastActive = time.Now()
 	m.focusedKey = session.key
 	return session.client, chatSessionInfo{
-		SessionID:     session.sessionID,
-		SessionPath:   session.sessionPath,
-		Cwd:           session.cwd,
-		Model:         session.model,
-		ThinkingLevel: session.thinkingLevel,
+		ConversationID: session.conversationID,
+		SessionID:      session.sessionID,
+		SessionPath:    session.sessionPath,
+		Cwd:            session.cwd,
+		Model:          session.model,
+		ThinkingLevel:  session.thinkingLevel,
 	}, nil
 }
 
@@ -3178,9 +3254,17 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	if err != nil {
 		return nil, chatSessionInfo{}, err
 	}
+	convID := strings.TrimSpace(req.ConversationID)
+	info.ConversationID = convID
 	if info.SessionID == "" && info.SessionPath == "" {
-		if temporaryID := strings.TrimSpace(req.sessionID()); temporaryID != "" {
+		if temporaryID := firstNonEmpty(convID, strings.TrimSpace(req.sessionID())); temporaryID != "" {
 			key = "new-id:" + strings.ToLower(temporaryID)
+		} else {
+			m.mu.Lock()
+			m.nextSessionSeq++
+			seq := m.nextSessionSeq
+			m.mu.Unlock()
+			key = fmt.Sprintf("new-seq:%d", seq)
 		}
 	}
 	skills := req.Skills
@@ -3192,27 +3276,34 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 	m.mu.Lock()
 	var oldClient piRPCClient
 	existing := m.sessions[key]
-	if existing == nil && (info.SessionID != "" || info.SessionPath != "") {
-		existing = m.findSessionLocked(info.SessionID, info.SessionPath)
+	if existing == nil && (info.SessionID != "" || info.SessionPath != "" || convID != "") {
+		existing = m.findSessionForRequestLocked(req)
 	}
 	if existing != nil && existing.client != nil {
 		needRestart := strings.TrimSpace(existing.sessionPath) != "" &&
 			len(missingSkillPathsLocked(existing.skills, skillPaths, existing.cwd)) > 0
 		if !needRestart || existing.running {
+			if convID != "" && existing.conversationID == "" {
+				existing.conversationID = convID
+			}
 			existing.lastActive = time.Now()
 			m.focusedKey = existing.key
 			current := chatSessionInfo{
-				SessionID:     existing.sessionID,
-				SessionPath:   existing.sessionPath,
-				Cwd:           existing.cwd,
-				Model:         existing.model,
-				ThinkingLevel: existing.thinkingLevel,
+				ConversationID: existing.conversationID,
+				SessionID:      existing.sessionID,
+				SessionPath:    existing.sessionPath,
+				Cwd:            existing.cwd,
+				Model:          existing.model,
+				ThinkingLevel:  existing.thinkingLevel,
 			}
 			m.mu.Unlock()
 			return existing.client, current, nil
 		}
 		info.SessionID = existing.sessionID
 		info.SessionPath = existing.sessionPath
+		if info.ConversationID == "" {
+			info.ConversationID = existing.conversationID
+		}
 		if info.Cwd == "" {
 			info.Cwd = existing.cwd
 		}
@@ -3261,13 +3352,14 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 
 	m.mu.Lock()
 	session := &chatSessionState{
-		key:         key,
-		client:      client,
-		sessionID:   info.SessionID,
-		sessionPath: info.SessionPath,
-		cwd:         info.Cwd,
-		skills:      append([]string(nil), skillPaths...),
-		lastActive:  time.Now(),
+		key:            key,
+		conversationID: info.ConversationID,
+		client:         client,
+		sessionID:      info.SessionID,
+		sessionPath:    info.SessionPath,
+		cwd:            info.Cwd,
+		skills:         append([]string(nil), skillPaths...),
+		lastActive:     time.Now(),
 	}
 	m.sessions[key] = session
 	m.focusedKey = key
@@ -3275,15 +3367,102 @@ func (m *chatManager) Ensure(req ChatRequest) (piRPCClient, chatSessionInfo, err
 
 	go m.consume(client, session, info)
 	m.syncPiSessionState(client, key, &info)
-	m.publishBridgeForSession(info.SessionID, info.SessionPath, info.Cwd, false, "started", map[string]any{
-		"sessionId":     info.SessionID,
-		"sessionPath":   info.SessionPath,
-		"sessionFile":   info.SessionPath,
-		"cwd":           info.Cwd,
-		"model":         info.Model,
-		"thinkingLevel": info.ThinkingLevel,
+	m.publishBridgeForSession(info.ConversationID, info.SessionID, info.SessionPath, info.Cwd, false, "started", map[string]any{
+		"conversationId": info.ConversationID,
+		"sessionId":      info.SessionID,
+		"sessionPath":    info.SessionPath,
+		"sessionFile":    info.SessionPath,
+		"cwd":            info.Cwd,
+		"model":          info.Model,
+		"thinkingLevel":  info.ThinkingLevel,
 	})
 	return client, info, nil
+}
+
+func sessionModelProviderAndID(model any) (string, string) {
+	switch value := model.(type) {
+	case map[string]any:
+		return strings.TrimSpace(rawString(value, "provider")), strings.TrimSpace(rawString(value, "id"))
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if idx := strings.Index(trimmed, "/"); idx > 0 {
+			return strings.TrimSpace(trimmed[:idx]), strings.TrimSpace(trimmed[idx+1:])
+		}
+		return "", trimmed
+	default:
+		return "", ""
+	}
+}
+
+func (m *chatManager) LockSend(client piRPCClient) func() {
+	m.mu.Lock()
+	session := m.sessionByClientLocked(client)
+	m.mu.Unlock()
+	if session == nil {
+		return func() {}
+	}
+	session.sendMu.Lock()
+	return session.sendMu.Unlock
+}
+
+func (m *chatManager) SyncModelAndThinking(client piRPCClient, req ChatRequest) (chatSessionInfo, error) {
+	m.mu.Lock()
+	session := m.sessionByClientLocked(client)
+	if session == nil {
+		m.mu.Unlock()
+		return chatSessionInfo{}, errors.New("pi session is no longer active")
+	}
+	curProvider, curModelID := sessionModelProviderAndID(session.model)
+	curThinking := strings.TrimSpace(session.thinkingLevel)
+	info := chatSessionInfo{
+		ConversationID: session.conversationID,
+		SessionID:      session.sessionID,
+		SessionPath:    session.sessionPath,
+		Cwd:            session.cwd,
+		Model:          session.model,
+		ThinkingLevel:  session.thinkingLevel,
+	}
+	m.mu.Unlock()
+
+	reqProvider, reqModelID := req.modelProviderAndID()
+	if reqProvider != "" && reqModelID != "" &&
+		(!strings.EqualFold(reqProvider, curProvider) || !strings.EqualFold(reqModelID, curModelID)) {
+		resp, err := m.Command(client, map[string]any{
+			"type":     "set_model",
+			"provider": reqProvider,
+			"modelId":  reqModelID,
+		}, 10*time.Second)
+		if err != nil {
+			return info, err
+		}
+		var updatedModel any = map[string]any{"provider": reqProvider, "id": reqModelID}
+		if data, ok := resp.Raw["data"]; ok && data != nil {
+			updatedModel = data
+		}
+		m.mu.Lock()
+		if s := m.sessionByClientLocked(client); s != nil {
+			s.model = updatedModel
+			info.Model = updatedModel
+		}
+		m.mu.Unlock()
+	}
+
+	reqThinking := req.thinkingLevel()
+	if reqThinking != "" && !strings.EqualFold(reqThinking, curThinking) {
+		if _, err := m.Command(client, map[string]any{
+			"type":  "set_thinking_level",
+			"level": reqThinking,
+		}, 10*time.Second); err != nil {
+			return info, err
+		}
+		m.mu.Lock()
+		if s := m.sessionByClientLocked(client); s != nil {
+			s.thinkingLevel = reqThinking
+			info.ThinkingLevel = reqThinking
+		}
+		m.mu.Unlock()
+	}
+	return info, nil
 }
 
 type rpcSessionState struct {
@@ -3377,8 +3556,9 @@ func (m *chatManager) resolveTarget(req ChatRequest) (chatSessionInfo, string, e
 		Cwd:         strings.TrimSpace(req.projectPath()),
 	}
 	if info.SessionID != "" && info.SessionPath == "" {
-		item, ok := m.server.sessions.Session(info.SessionID)
-		if !ok {
+		if m.server == nil || m.server.sessions == nil {
+			info.SessionID = ""
+		} else if item, ok := m.server.sessions.Session(info.SessionID); !ok {
 			// Frontend-generated temporary ID for a brand new conversation: start a fresh pi session.
 			info.SessionID = ""
 		} else {
@@ -3592,7 +3772,7 @@ func (m *chatManager) consume(client piRPCClient, state *chatSessionState, info 
 		}
 		m.mu.Lock()
 		current = m.sessionByClientLocked(client) == state
-		sessionID, sessionPath, cwd := state.sessionID, state.sessionPath, state.cwd
+		conversationID, sessionID, sessionPath, cwd := state.conversationID, state.sessionID, state.sessionPath, state.cwd
 		if current {
 			state.lastActive = time.Now()
 		}
@@ -3605,9 +3785,12 @@ func (m *chatManager) consume(client piRPCClient, state *chatSessionState, info 
 			err  error
 		)
 		if event.Raw != nil {
-			rawEvent := make(map[string]any, len(event.Raw)+2)
+			rawEvent := make(map[string]any, len(event.Raw)+3)
 			for key, value := range event.Raw {
 				rawEvent[key] = value
+			}
+			if conversationID != "" {
+				rawEvent["conversationId"] = conversationID
 			}
 			if sessionID != "" {
 				rawEvent["sessionId"] = sessionID
@@ -3628,7 +3811,7 @@ func (m *chatManager) consume(client piRPCClient, state *chatSessionState, info 
 
 	m.mu.Lock()
 	current := m.sessionByClientLocked(client) == state
-	sessionID, sessionPath, cwd := state.sessionID, state.sessionPath, state.cwd
+	conversationID, sessionID, sessionPath, cwd := state.conversationID, state.sessionID, state.sessionPath, state.cwd
 	if current {
 		for key, session := range m.sessions {
 			if session == state {
@@ -3643,7 +3826,7 @@ func (m *chatManager) consume(client piRPCClient, state *chatSessionState, info 
 	}
 	m.mu.Unlock()
 	if current {
-		m.publishBridgeForSession(sessionID, sessionPath, cwd, false, "exited", nil)
+		m.publishBridgeForSession(conversationID, sessionID, sessionPath, cwd, false, "exited", nil)
 	}
 }
 
@@ -3677,9 +3860,10 @@ func (m *chatManager) publishWorkspaceDiff(client piRPCClient, state *chatSessio
 	m.mu.Lock()
 	current := m.sessionByClientLocked(client) == state && state.workspaceSeq == seq
 	status := ChatStatus{
-		SessionID:   state.sessionID,
-		SessionPath: state.sessionPath,
-		Cwd:         state.cwd,
+		ConversationID: state.conversationID,
+		SessionID:      state.sessionID,
+		SessionPath:    state.sessionPath,
+		Cwd:            state.cwd,
 	}
 	m.mu.Unlock()
 	if !current {
@@ -3687,10 +3871,11 @@ func (m *chatManager) publishWorkspaceDiff(client piRPCClient, state *chatSessio
 	}
 
 	payload := map[string]any{
-		"type":         "workspace_diff",
-		"sessionId":    status.SessionID,
-		"sessionPath":  status.SessionPath,
-		"cwd":          status.Cwd,
+		"type":           "workspace_diff",
+		"conversationId": status.ConversationID,
+		"sessionId":      status.SessionID,
+		"sessionPath":    status.SessionPath,
+		"cwd":            status.Cwd,
 		"filesChanged": 0,
 		"additions":    0,
 		"deletions":    0,
@@ -3724,6 +3909,7 @@ func (m *chatManager) publishWorkspaceDiff(client piRPCClient, state *chatSessio
 func (m *chatManager) publishBridge(status string, extra map[string]any) {
 	statusInfo := m.Status()
 	m.publishBridgeForSession(
+		statusInfo.ConversationID,
 		statusInfo.SessionID,
 		statusInfo.SessionPath,
 		statusInfo.Cwd,
@@ -3733,15 +3919,16 @@ func (m *chatManager) publishBridge(status string, extra map[string]any) {
 	)
 }
 
-func (m *chatManager) publishBridgeForSession(sessionID, sessionPath, cwd string, running bool, status string, extra map[string]any) {
+func (m *chatManager) publishBridgeForSession(conversationID, sessionID, sessionPath, cwd string, running bool, status string, extra map[string]any) {
 	payload := map[string]any{
-		"type":        "bridge_status",
-		"status":      status,
-		"at":          time.Now(),
-		"sessionId":   sessionID,
-		"sessionPath": sessionPath,
-		"cwd":         cwd,
-		"running":     running,
+		"type":           "bridge_status",
+		"status":         status,
+		"at":             time.Now(),
+		"conversationId": conversationID,
+		"sessionId":      sessionID,
+		"sessionPath":    sessionPath,
+		"cwd":            cwd,
+		"running":        running,
 	}
 	for key, value := range extra {
 		payload[key] = value

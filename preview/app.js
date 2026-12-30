@@ -244,7 +244,7 @@ const STRINGS = {
   thinkingMinimal: ["最低", "Minimal"],
   thinkingXhigh: ["极高", "XHigh"],
   thinkingMax: ["最高", "Max"],
-  modelDone: ["完成", "Done"],
+  modelDone: ["确定", "Confirm"],
   chooseModel: ["选择模型", "Choose model"],
   searchModels: ["搜索模型…", "Search models…"],
   noModels: ["暂无可用模型", "No models available"],
@@ -1261,25 +1261,65 @@ function normalizeProject(raw = {}, index = 0) {
   };
 }
 
+function rekeyConversation(oldId, newId) {
+  if (!oldId || !newId || oldId === newId) return;
+  if (state.activeConvId === oldId) state.activeConvId = newId;
+  const run = activeRuns.get(oldId);
+  if (run) {
+    activeRuns.delete(oldId);
+    run.conversationId = newId;
+    activeRuns.set(newId, run);
+  }
+  for (const item of state.queue || []) {
+    if (item && item.conversationId === oldId) item.conversationId = newId;
+  }
+  if (state.reviewFiles && state.reviewFiles.conversationId === oldId) {
+    state.reviewFiles.conversationId = newId;
+  }
+  const detailReq = sessionDetailRequests.get(oldId);
+  if (detailReq) {
+    sessionDetailRequests.delete(oldId);
+    sessionDetailRequests.set(newId, detailReq);
+  }
+  const pendingRender = pendingStreamRenders.get(oldId);
+  if (pendingRender !== undefined) {
+    pendingStreamRenders.delete(oldId);
+    pendingStreamRenders.set(newId, pendingRender);
+  }
+}
+
 function mergeConversationList(rawList) {
   const incoming = Array.isArray(rawList) ? rawList : [];
   const byId = new Map(state.conversations.map((conversation) => [conversation.id, conversation]));
-  const bySession = new Map(
-    state.conversations
-      .filter((conversation) => conversation.sessionId || conversation.sessionPath)
-      .map((conversation) => [conversation.sessionId || conversation.sessionPath, conversation])
-  );
+  const bySessionId = new Map();
+  const bySessionPath = new Map();
+  for (const conversation of state.conversations) {
+    if (conversation.sessionId) bySessionId.set(conversation.sessionId, conversation);
+    if (conversation.sessionPath) bySessionPath.set(normalizeDiffPathKey(conversation.sessionPath), conversation);
+  }
   const merged = [];
+  const seen = new Set();
   for (const raw of incoming) {
-    const rawSessionKey = String(raw.sessionId || raw.session_id || raw.filePath || raw.sessionPath || "");
-    const existing = byId.get(String(raw.id || ""))
-      || (rawSessionKey ? bySession.get(rawSessionKey) : null);
+    const rawId = String(raw.id || "");
+    const rawSessionId = String(raw.sessionId || raw.session_id || "");
+    const rawSessionPath = String(raw.filePath || raw.sessionPath || raw.session_path || "");
+    const existing = (rawId ? byId.get(rawId) : null)
+      || (rawSessionId ? bySessionId.get(rawSessionId) : null)
+      || (rawSessionPath ? bySessionPath.get(normalizeDiffPathKey(rawSessionPath)) : null);
     const normalized = normalizeConversation(raw, merged.length);
     if (existing) {
+      if (seen.has(existing)) continue;
+      seen.add(existing);
+      const oldId = existing.id;
       const liveTurns = existing.turns;
       const liveRunning = existing.running;
       const liveMetrics = existing.metrics;
+      const liveClientConvId = existing.clientConvId || (oldId !== normalized.id ? oldId : "");
       Object.assign(existing, normalized);
+      if (liveClientConvId) existing.clientConvId = liveClientConvId;
+      if (oldId && existing.id && oldId !== existing.id) {
+        rekeyConversation(oldId, existing.id);
+      }
       if (liveRunning && Array.isArray(liveTurns) && liveTurns.length) {
         existing.turns = liveTurns;
         existing.metrics = liveMetrics;
@@ -1292,9 +1332,11 @@ function mergeConversationList(rawList) {
       merged.push(normalized);
     }
   }
-  const incomingKeys = new Set(merged.map((conversation) => conversation.id));
   for (const conversation of state.conversations) {
-    if (conversation.running && !incomingKeys.has(conversation.id)) {
+    if (seen.has(conversation)) continue;
+    const isLocalDraft = !conversation.sessionId && !conversation.sessionPath;
+    const keepDraft = isLocalDraft && (conversation.id === state.activeConvId || (conversation.turns || []).length > 0);
+    if (conversation.running || keepDraft || conversation.id === state.activeConvId) {
       merged.unshift(conversation);
     }
   }
@@ -1975,7 +2017,13 @@ async function refreshSessionsFromBackend() {
     const projects = Array.isArray(data?.projects) ? data.projects : null;
     if (sessions.length) mergeConversationList(sessions);
     if (projects) state.projects = projects.map(normalizeProject);
-    ensureState();
+    if (!state.conversations.length) {
+      state.conversations.push(makeNewConversation());
+    }
+    if (!state.conversations.some((conversation) => conversation.id === state.activeConvId && !conversation.archived)) {
+      const first = state.conversations.find((conversation) => !conversation.archived) || state.conversations[0];
+      state.activeConvId = first.id;
+    }
     renderAll();
   } catch {
     // Keep the current list when the refresh fails.
@@ -3843,9 +3891,51 @@ function applySavedModelSelection() {
   }
 }
 
+let modelPickerDraft = null;
+
+function clampEffortIdx(model, idx) {
+  const efforts = Array.isArray(model?.efforts) ? model.efforts : [];
+  if (!efforts.length) return 0;
+  const value = Number.isInteger(idx) ? idx : (Number.isInteger(model?.effortIdx) ? model.effortIdx : 0);
+  return Math.max(0, Math.min(value, efforts.length - 1));
+}
+
+function activeDraftModelIndex() {
+  if (modelPickerDraft && modelPickerDraft.ref) {
+    const index = state.models.findIndex((entry) => modelRefOf(entry) === modelPickerDraft.ref);
+    if (index >= 0) return index;
+  }
+  return Math.max(0, Math.min(state.modelIndex, Math.max(0, state.models.length - 1)));
+}
+
+function startModelPickerDraft() {
+  const model = state.models[state.modelIndex] || state.models[0];
+  modelPickerDraft = model ? { ref: modelRefOf(model), effortIdx: clampEffortIdx(model, model.effortIdx) } : null;
+}
+
+function commitModelPickerDraft() {
+  const index = modelPickerDraft ? state.models.findIndex((entry) => modelRefOf(entry) === modelPickerDraft.ref) : -1;
+  if (index < 0) {
+    modelPickerDraft = null;
+    if ($("modelPopover")) $("modelPopover").hidden = true;
+    return;
+  }
+  const model = state.models[index];
+  state.modelIndex = index;
+  if (Array.isArray(model.efforts) && model.efforts.length) {
+    model.effortIdx = clampEffortIdx(model, modelPickerDraft.effortIdx);
+  }
+  modelPickerDraft = null;
+  updateModelTriggerLabel();
+  persistPrefs();
+  if ($("modelPopover")) $("modelPopover").hidden = true;
+}
+
 function renderModelList(query = "") {
   const list = $("modelList");
   if (!list) return;
+  const prevScrollTop = list.scrollTop;
+  const selectedIndex = activeDraftModelIndex();
   const needle = String(query || "").trim().toLowerCase();
   const groups = new Map();
   state.models.forEach((entry, index) => {
@@ -3863,7 +3953,7 @@ function renderModelList(query = "") {
   for (const [provider, items] of groups) {
     html += `<div class="model-group-title"><span>${escapeHtml(provider)}</span><span>${items.length}</span></div>`;
     html += items.map(({ entry, index }) => {
-      const selected = index === state.modelIndex;
+      const selected = index === selectedIndex;
       const ctx = modelContextLabel(entry);
       return `<button type="button" class="model-row${selected ? " selected" : ""}" data-model-index="${index}">
         <span class="model-row-main">
@@ -3875,19 +3965,26 @@ function renderModelList(query = "") {
     }).join("");
   }
   list.innerHTML = html;
+  list.scrollTop = prevScrollTop;
   list.querySelectorAll("[data-model-index]").forEach((button) => {
-    button.onclick = () => {
+    button.onclick = (event) => {
+      event.stopPropagation();
       const index = Number(button.dataset.modelIndex);
       if (!Number.isInteger(index) || !state.models[index]) return;
-      state.modelIndex = index;
-      persistPrefs();
-      // Picking a model only selects it: the picker stays open so the thinking
-      // level can be chosen in the same pass. Only a level button or Done
-      // confirms and closes, so a model pick is never a premature confirm.
-      renderModelList($("modelSearchInput")?.value || "");
-      renderModelEffortFooter(state.models[index]);
-      updateModelTriggerLabel();
-      $("modelEffortFooter")?.scrollIntoView({ block: "nearest" });
+      const nextModel = state.models[index];
+      modelPickerDraft = {
+        ref: modelRefOf(nextModel),
+        effortIdx: clampEffortIdx(nextModel, nextModel.effortIdx)
+      };
+      // Update row selection in-place so the clicked button stays attached to
+      // the DOM and the list scroll position never jumps.
+      list.querySelectorAll("[data-model-index]").forEach((row) => {
+        const isSelected = Number(row.dataset.modelIndex) === index;
+        row.classList.toggle("selected", isSelected);
+        const check = row.querySelector(".model-row-check");
+        if (check) check.textContent = isSelected ? "✓" : "";
+      });
+      renderModelEffortFooter(nextModel);
     };
   });
 }
@@ -3896,34 +3993,65 @@ function renderModelEffortFooter(model) {
   const footer = $("modelEffortFooter");
   if (!footer || !model) return;
   const efforts = Array.isArray(model.efforts) ? model.efforts : [];
-  const head = `
+  const current = clampEffortIdx(model, modelPickerDraft ? modelPickerDraft.effortIdx : model.effortIdx);
+  if (modelPickerDraft && efforts.length) modelPickerDraft.effortIdx = current;
+  const activeLevelText = () => {
+    if (!efforts.length) return "";
+    const idx = modelPickerDraft ? modelPickerDraft.effortIdx : current;
+    return effortLabel(efforts[idx]);
+  };
+  const summaryText = () => {
+    const level = activeLevelText();
+    return level ? `${modelDisplayName(model)} · ${level}` : modelDisplayName(model);
+  };
+  const body = efforts.length
+    ? `<div class="effort-segments">
+      ${efforts.map((effort, index) => `<button type="button" class="effort-segment${index === current ? " active" : ""}" data-effort-index="${index}">${escapeHtml(effortLabel(effort))}</button>`).join("")}
+    </div>`
+    : `<div class="model-effort-empty">${t("noThinking")}</div>`;
+  footer.innerHTML = `
     <div class="model-effort-head">
       <span>${t("thinkingLevel")}</span>
+      ${efforts.length ? `<span class="model-effort-badge" data-effort-badge>${escapeHtml(activeLevelText())}</span>` : ""}
+    </div>
+    ${body}
+    <div class="model-actions">
+      <span class="model-actions-summary" data-model-summary title="${escapeAttr(summaryText())}">${escapeHtml(summaryText())}</span>
+      <button type="button" class="model-cancel-btn" data-model-cancel>${escapeHtml(t("cancel"))}</button>
       <button type="button" class="model-done-btn" data-model-done>${escapeHtml(t("modelDone"))}</button>
     </div>`;
-  if (!efforts.length) {
-    footer.innerHTML = `${head}<div class="model-effort-empty">${t("noThinking")}</div>`;
-  } else {
-    const current = Math.max(0, Math.min(Number(model.effortIdx) || 0, efforts.length - 1));
-    footer.innerHTML = `${head}
-    <div class="effort-segments">
-      ${efforts.map((effort, index) => `<button type="button" class="effort-segment${index === current ? " active" : ""}" data-effort-index="${index}">${escapeHtml(effortLabel(effort))}</button>`).join("")}
-    </div>`;
-  }
-  footer.querySelector("[data-model-done]")?.addEventListener("click", () => {
+  const refreshSummary = () => {
+    const summary = summaryText();
+    const el = footer.querySelector("[data-model-summary]");
+    if (el) {
+      el.textContent = summary;
+      el.title = summary;
+    }
+    const badge = footer.querySelector("[data-effort-badge]");
+    if (badge) badge.textContent = activeLevelText();
+  };
+  footer.querySelector("[data-model-done]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    commitModelPickerDraft();
+  });
+  footer.querySelector("[data-model-cancel]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    modelPickerDraft = null;
     $("modelPopover").hidden = true;
   });
   footer.querySelectorAll("[data-effort-index]").forEach((button) => {
-    button.onclick = () => {
+    button.onclick = (event) => {
+      event.stopPropagation();
       const index = Number(button.dataset.effortIndex);
       if (!Number.isInteger(index)) return;
-      model.effortIdx = Math.max(0, Math.min(index, efforts.length - 1));
-      footer.querySelectorAll(".effort-segment").forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === model.effortIdx));
-      updateModelTriggerLabel();
-      persistPrefs();
-      // Picking the level confirms model + thinking level together: close the
-      // picker so there is no need to reopen it for a second choice.
-      $("modelPopover").hidden = true;
+      const clamped = clampEffortIdx(model, index);
+      if (!modelPickerDraft) {
+        modelPickerDraft = { ref: modelRefOf(state.models[activeDraftModelIndex()]), effortIdx: clamped };
+      } else {
+        modelPickerDraft.effortIdx = clamped;
+      }
+      footer.querySelectorAll(".effort-segment").forEach((item, itemIndex) => item.classList.toggle("active", itemIndex === clamped));
+      refreshSummary();
     };
   });
 }
@@ -3943,7 +4071,19 @@ function renderModelMenu() {
   const model = state.models[state.modelIndex] || state.models[0];
   updateModelTriggerLabel();
   if (!model) {
+    modelPickerDraft = null;
     popover.innerHTML = `<div class="model-empty">${t("noModels")}</div>`;
+    return;
+  }
+  // Render lazily: while closed only the trigger label matters; while open,
+  // refresh list and footer in place so the draft, search text and focus survive
+  // unrelated renderAll() calls.
+  if (popover.hidden) return;
+  if (!modelPickerDraft) startModelPickerDraft();
+  const existingSearch = $("modelSearchInput");
+  if (existingSearch && popover.contains(existingSearch)) {
+    renderModelList(existingSearch.value);
+    renderModelEffortFooter(state.models[activeDraftModelIndex()]);
     return;
   }
   popover.innerHTML = `
@@ -3963,16 +4103,22 @@ function renderModelMenu() {
     search.onkeydown = (event) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
+        modelPickerDraft = null;
         popover.hidden = true;
       } else if (event.key === "Enter") {
+        event.preventDefault();
         const first = popover.querySelector("[data-model-index]");
-        if (first) first.click();
+        if (first && Number(first.dataset.modelIndex) !== activeDraftModelIndex()) {
+          first.click();
+        } else {
+          commitModelPickerDraft();
+        }
       }
     };
     if (!popover.hidden) setTimeout(() => search.focus(), 0);
   }
   renderModelList(search?.value || "");
-  renderModelEffortFooter(model);
+  renderModelEffortFooter(state.models[activeDraftModelIndex()]);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -5488,10 +5634,7 @@ function syncConversationSession(conversation, payload = {}) {
 }
 
 function syncBridgeStatus(status = {}, allowIdleFinalize = false) {
-  const conversation = state.conversations.find((item) =>
-      (status.sessionId && (item.sessionId === status.sessionId || item.id === status.sessionId))
-      || (status.sessionPath && item.sessionPath && item.sessionPath === status.sessionPath)
-    ) || state.conversations.find((item) => item.id === state.activeConvId);
+  const conversation = resolveEventConversation(status);
   if (!conversation) return;
   syncConversationSession(conversation, status);
   const run = activeRuns.get(conversation.id);
@@ -5516,15 +5659,18 @@ function chatModelRef() {
 
 function currentThinkingLevel() {
   const model = state.models[state.modelIndex] || state.models[0];
-  const raw = String(model?.efforts?.[model.effortIdx] || "medium").toLowerCase();
+  if (!model || !Array.isArray(model.efforts) || !model.efforts.length) return "";
+  const idx = Math.max(0, Math.min(Number(model.effortIdx) || 0, model.efforts.length - 1));
+  const raw = String(model.efforts[idx] || "").toLowerCase();
+  if (!raw) return "";
   const aliases = {
     "关闭": "off",
     "低": "low",
     "中": "medium",
     "高": "high",
     "极高": "xhigh",
-    "最大": "xhigh",
-    "ultra": "xhigh",
+    "最大": "max",
+    "ultra": "max",
     "max": "max"
   };
   return aliases[raw] || raw;
@@ -5914,8 +6060,9 @@ function mergeTurnFiles(turn, files) {
 function handleEntryAppended(event) {
   const entry = event.entry || event.data?.entry;
   if (!entry?.id) return;
-  const conversation = resolveEventConversation(event) || activeConv();
-  if (conversation) conversation.lastEntryId = String(entry.id);
+  const conversation = resolveEventConversation(event);
+  if (!conversation) return;
+  conversation.lastEntryId = String(entry.id);
   const target = runTargetFor(conversation);
   if (!target) return;
   const run = target.run;
@@ -6148,7 +6295,7 @@ function renderSteeredTurn(conversation, submission) {
 }
 
 function handleChatSubmission(event) {
-  const conversation = resolveEventConversation(event) || activeConv();
+  const conversation = resolveEventConversation(event);
   if (!conversation) return;
   const kind = event.kind === "steer" || event.streamingBehavior === "steer" ? "steer" : "followUp";
   const submissionId = String(event.submissionId || "");
@@ -6306,7 +6453,7 @@ function handleToolEnd(event) {
 }
 
 function handleQueueUpdate(event) {
-  const conversation = resolveEventConversation(event) || activeConv();
+  const conversation = resolveEventConversation(event);
   if (!conversation) return;
   if (conversation.queueRewriteDepth > 0) return;
   if (conversation.expectedSubmissions?.length) return;
@@ -6411,8 +6558,15 @@ function calibrateFinalTokenSpeed(conversation, run) {
 }
 
 function resolveEventConversation(event = {}) {
-  const sessionId = String(event.sessionId || event.session_id || "");
-  const sessionPath = String(event.sessionPath || event.session_path || "");
+  const conversationId = String(event.conversationId || event.conversation_id || "").trim();
+  const sessionId = String(event.sessionId || event.session_id || "").trim();
+  const sessionPath = String(event.sessionPath || event.session_path || "").trim();
+  if (conversationId) {
+    const byConv = state.conversations.find((conversation) =>
+      conversation.id === conversationId || conversation.clientConvId === conversationId
+    );
+    if (byConv) return byConv;
+  }
   if (sessionId) {
     const byId = state.conversations.find((conversation) =>
       conversation.sessionId === sessionId || conversation.id === sessionId
@@ -6425,7 +6579,14 @@ function resolveEventConversation(event = {}) {
     );
     if (byPath) return byPath;
   }
-  return activeRunTarget()?.conversation || activeConv() || null;
+  // Never fall back to the active conversation when the event carries a
+  // specific identifier that does not match any known conversation.
+  if (conversationId || sessionId || sessionPath) return null;
+  if (activeRuns.size === 1) {
+    const [onlyId] = activeRuns.keys();
+    return state.conversations.find((conversation) => conversation.id === onlyId) || null;
+  }
+  return null;
 }
 
 function handleUsageEvent(event) {
@@ -6790,15 +6951,19 @@ function handleChatEvent(event) {
       syncBridgeStatus(event.status || {}, true);
       break;
     case "bridge_status":
-      syncBridgeStatus(event);
-      if (event.status === "sessions_updated") scheduleSessionsRefresh();
+      if (event.status === "sessions_updated") {
+        scheduleSessionsRefresh();
+        break;
+      }
       if (event.status === "title_updated" && event.sessionId && event.title) {
         const conv = state.conversations.find((c) => !c.titleChangedManually && (c.id === event.sessionId || c.sessionId === event.sessionId));
         if (conv && applyConversationTitle(conv, event.title)) {
           conv.titleSummarized = true;
           conv.titleFallbackDone = true;
         }
+        break;
       }
+      syncBridgeStatus(event);
       if (event.status === "exited") {
         const conversation = resolveEventConversation(event);
         const runTarget = runTargetFor(conversation);
@@ -6864,12 +7029,13 @@ function handleChatEvent(event) {
       break;
     case "agent_settled":
       {
-        let conversation = resolveEventConversation(event) || activeConv();
+        const conversation = resolveEventConversation(event);
+        if (!conversation) break;
         let settledTurn = null;
-        const run = conversation ? activeRuns.get(conversation.id) : null;
+        const run = activeRuns.get(conversation.id) || null;
         const runBaseline = run?.diffBaseline || null;
         const runBaselineReady = run?.baselineReady || null;
-        if (run && conversation) {
+        if (run) {
           const target = runTargetFor(conversation);
           if (target) {
             settledTurn = target.turn;
@@ -6892,14 +7058,13 @@ function handleChatEvent(event) {
           }
         }
         if (state.backendOnline) {
-          conversation = conversation || activeConv();
-          settledTurn = settledTurn || conversation?.turns?.[conversation.turns.length - 1] || null;
-          if (conversation && !run) conversation.running = false;
-          if (conversation && settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
+          settledTurn = settledTurn || conversation.turns?.[conversation.turns.length - 1] || null;
+          if (!run) conversation.running = false;
+          if (settledTurn && !settledTurn.turnFilesResolved && !turnIsSettling(conversation, settledTurn)) {
             if (event.aborted || conversation.cancelled) settledTurn.turnFilesResolved = true;
             else void fetchTurnWorkspaceDiff(conversation, settledTurn, conversation.diffBaseline || null);
           }
-          if (conversation && settledTurn === conversation.turns[0] && !conversation.titleChangedManually && !conversation.titleFinalized) {
+          if (settledTurn === conversation.turns[0] && !conversation.titleChangedManually && !conversation.titleFinalized) {
             void requestSessionSummary(conversation, { final: true });
           }
         }
@@ -7021,16 +7186,17 @@ function openExtensionDialog(request = {}) {
   });
 }
 
-async function replyExtensionUI(id, response) {
-  const conversation = activeRunTarget()?.conversation || activeConv();
+async function replyExtensionUI(id, response, target = null) {
+  const conversation = target || activeRunTarget()?.conversation || activeConv();
   await API.request("/api/chat/ui/reply", {
     method: "POST",
     timeout: 15000,
     body: {
       id,
       ...response,
-      sessionId: conversation?.sessionId || "",
-      sessionPath: conversation?.sessionPath || ""
+      conversationId: target?.conversationId || conversation?.id || "",
+      sessionId: target?.sessionId || conversation?.sessionId || "",
+      sessionPath: target?.sessionPath || conversation?.sessionPath || ""
     }
   });
 }
@@ -7078,10 +7244,16 @@ function handleExtensionUIRequest(rawEvent) {
   }
   if (!["select", "confirm", "input", "editor"].includes(method)) return;
 
+  const eventConversation = resolveEventConversation(rawEvent);
+  const replyTarget = {
+    conversationId: String(rawEvent.conversationId || eventConversation?.id || ""),
+    sessionId: String(rawEvent.sessionId || eventConversation?.sessionId || ""),
+    sessionPath: String(rawEvent.sessionPath || eventConversation?.sessionPath || "")
+  };
   extensionUIChain = extensionUIChain.then(async () => {
     const response = await openExtensionDialog({ ...request, method });
     try {
-      await replyExtensionUI(id, response);
+      await replyExtensionUI(id, response, replyTarget);
     } catch (error) {
       handledExtensionRequests.delete(id);
       showToast(t("extensionUiReplyFailed", { message: error?.message || String(error) }), "danger", 2400);
@@ -7414,6 +7586,7 @@ async function stopConversation(conversation) {
         method: "POST",
         timeout: 8000,
         body: {
+          conversationId: conversation.id || "",
           sessionId: conversation.sessionId || "",
           sessionPath: conversation.sessionPath || ""
         }
@@ -7427,6 +7600,7 @@ async function stopConversation(conversation) {
       method: "POST",
       timeout: 35000,
       body: {
+        conversationId: conversation.id || "",
         sessionId: conversation.sessionId || "",
         sessionPath: conversation.sessionPath || ""
       }
@@ -7447,8 +7621,9 @@ async function stopConversation(conversation) {
 
 async function handleSend() {
   const input = $("composerInput");
-  await waitPendingAttachmentTasks();
   const conversation = activeConv();
+  await waitPendingAttachmentTasks();
+  if (!conversation) return;
   const text = input.value.trim();
   const attachments = state.attachments.slice();
   const skills = Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : [];
@@ -7478,8 +7653,9 @@ async function handleSend() {
 
 async function steerComposer(mode = "steer", draft = null) {
   const input = $("composerInput");
-  await waitPendingAttachmentTasks();
   const conversation = activeConv();
+  await waitPendingAttachmentTasks();
+  if (!conversation) return;
   const text = draft ? draft.text : input.value.trim();
   const attachments = draft ? draft.attachments : state.attachments.slice();
   const skills = draft ? draft.skills : (Array.isArray(state.selectedSkills) ? state.selectedSkills.slice() : []);
@@ -7943,6 +8119,7 @@ function closePopovers(exceptId = "") {
     if (id !== exceptId) {
       const element = $(id);
       if (element) element.hidden = true;
+      if (id === "modelPopover") modelPickerDraft = null;
     }
   }
 }
@@ -8272,12 +8449,18 @@ function bindEvents() {
   };
   $("btnModelPicker").onclick = (event) => {
     event.stopPropagation();
-    closePopovers("modelPopover");
-    renderModelMenu();
-    $("modelPopover").hidden = !$("modelPopover").hidden;
-    if (!$("modelPopover").hidden) {
-      setTimeout(() => $("modelSearchInput")?.focus(), 0);
+    const popover = $("modelPopover");
+    if (!popover.hidden) {
+      modelPickerDraft = null;
+      popover.hidden = true;
+      return;
     }
+    closePopovers("modelPopover");
+    startModelPickerDraft();
+    popover.innerHTML = "";
+    popover.hidden = false;
+    renderModelMenu();
+    setTimeout(() => $("modelSearchInput")?.focus(), 0);
   };
   $("btnSkillsWand").onclick = (event) => {
     event.stopPropagation();
